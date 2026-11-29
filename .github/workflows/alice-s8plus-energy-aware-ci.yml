@@ -1,4 +1,4 @@
-name: ALice S8Plus responsive EGO boot R1
+name: ALice S8Plus LongPlus research R1 (independent ALice fixes)
 on:
   push:
     branches:
@@ -6,6 +6,7 @@ on:
       - alice-ego-energy-aware
       - alice-unified
       - agent/s8plus-ego-responsive-oc-20261127
+      - agent/s8plus-longplus-research-r1-20261130
   workflow_dispatch:
 
 permissions:
@@ -206,14 +207,15 @@ jobs:
             --original-boot "$ORIGINAL_BOOT" \
             --image out-ea/arch/arm64/boot/Image \
             --dtb out-ea/arch/arm64/boot/dtb.img \
-            --out artifact-boot/ALice_boot_R1.img | tee artifact-boot/build-provenance.txt
+            --out artifact-boot/ALice_boot_LongPlus_research_R1_UNTESTED.img | tee artifact-boot/build-provenance.txt
           echo "Source commit: $GITHUB_SHA" >> artifact-boot/build-provenance.txt
           echo "Source branch: $GITHUB_REF_NAME" >> artifact-boot/build-provenance.txt
-          test "$(stat -c %s artifact-boot/ALice_boot_R1.img)" -le 41943040
+          test "$(stat -c %s artifact-boot/ALice_boot_LongPlus_research_R1_UNTESTED.img)" -le 41943040
           cp out-ea/.config artifact-boot/kernel.config
           cp scripts/collect_s8plus_boot_r1.sh artifact-boot/
-          cp docs/S8PLUS_BOOT_R1.md artifact-boot/README.md
-          (cd artifact-boot && sha256sum ALice_boot_R1.img kernel.config collect_s8plus_boot_r1.sh README.md > SHA256SUMS)
+          cp docs/ALICE_LONGPLUS_RESEARCH_R1.md artifact-boot/README.md
+          sh -n scripts/collect_s8plus_boot_r1.sh
+          (cd artifact-boot && sha256sum ALice_boot_LongPlus_research_R1_UNTESTED.img kernel.config collect_s8plus_boot_r1.sh README.md > SHA256SUMS)
           echo "TEST ONLY: NOT physically boot tested; original boot backup and recovery required." > artifact-boot/README-TEST-ONLY.txt
 
       - name: Upload REAL Samsung energy-aware boot.img test artifact
