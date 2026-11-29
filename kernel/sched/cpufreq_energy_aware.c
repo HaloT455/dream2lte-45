@@ -167,10 +167,13 @@ static void eagov_qos_range(struct eagov_policy *ea, unsigned int *low,
 
 	*low = policy->min;
 	*high = policy->max;
-	if (qos_min >= 0 && qos_max >= 0) {
+	/* Resolve constraints independently: a missing minimum must not
+	 * discard a valid thermal/QoS maximum (or vice versa).
+	 */
+	if (qos_min >= 0)
 		*low = clamp_val((unsigned int)qos_min, policy->min, policy->max);
+	if (qos_max >= 0)
 		*high = clamp_val((unsigned int)qos_max, policy->min, policy->max);
-	}
 }
 
 /* Preserve thermal and QoS ceilings; never create an unsupported OPP. */
