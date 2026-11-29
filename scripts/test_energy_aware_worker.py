@@ -182,6 +182,14 @@ int main(void) {
     qos_min = 300; qos_max = 200; request(300); drain(); assert(last_applied == 200);
     policy.cur = 100; request(300); drain(); assert(last_applied == 200);
 
+    /* One unavailable QoS endpoint must not suppress the other. */
+    reset(); qos_min = -1; qos_max = 200;
+    request(300); drain(); assert(last_applied == 200);
+    reset(); qos_min = 200; qos_max = -1;
+    request(40); drain(); assert(last_applied == 200);
+    reset(); qos_min = -1; qos_max = -1;
+    request(40); drain(); assert(last_applied == 100);
+
     reset(); eagov_allow_oc = false;
     request(300); drain(); assert(last_applied == 200);
     assert(!eagov_should_scan(&state, now, 300, 0));
