@@ -10,6 +10,17 @@ struct eagov_iowait {
 	bool initialized;
 };
 
+/* Shared-policy scans must expire a quiet sibling's boost too. */
+static inline void eagov_iowait_expire(struct eagov_iowait *io,
+		unsigned long long now, unsigned long long tick_ns)
+{
+	if (io->initialized && now >= io->last_update &&
+	    now - io->last_update <= tick_ns)
+		return;
+	io->boost = 0;
+	io->pending = false;
+}
+
 static inline void eagov_iowait_update(struct eagov_iowait *io,
 		unsigned long long now, bool wakeup, unsigned int capacity,
 		unsigned long long tick_ns)
@@ -18,11 +29,7 @@ static inline void eagov_iowait_update(struct eagov_iowait *io,
 
 	if (!floor)
 		floor = 1;
-	if (io->initialized && (now < io->last_update ||
-	    now - io->last_update > tick_ns)) {
-		io->boost = 0;
-		io->pending = false;
-	}
+	eagov_iowait_expire(io, now, tick_ns);
 	io->initialized = true;
 	io->last_update = now;
 	if (!wakeup || io->pending)

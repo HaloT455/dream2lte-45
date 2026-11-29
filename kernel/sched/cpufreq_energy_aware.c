@@ -522,6 +522,10 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 			sample->iowait.boost = 0;
 			sample->iowait.pending = false;
 		} else {
+			/* LongPlus schedutil expires peer I/O boost after one tick.
+			 * Keep WALT's utilization window independent of that expiry.
+			 */
+			eagov_iowait_expire(&sample->iowait, time, TICK_NSEC);
 			input->util = eagov_iowait_apply(&sample->iowait,
 				input->util,
 				ea->model.states[ea->nr_native_states - 1].capacity);

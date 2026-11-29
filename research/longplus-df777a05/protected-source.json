@@ -1,0 +1,14 @@
+{
+  "baseline_commit": "ae6bbb4a9daae6d1baa07f36b3b5e9fcb4a58842",
+  "git_objects": {
+    "arch": "5947617dcc14e7fbb73cb908edc745bc304fdf90",
+    "drivers": "a9b57e0a63ef999584d429e7fd342ccf7863d625",
+    "mm": "18cb2eb56147a83ab68dbab16c03727120e52efc",
+    "include": "09178dc1aa8a967d60aa3a7691a4516e210fa215",
+    "lib": "bd6b22fdd36e8932beacfca02ab46be2c4d24d49",
+    "crypto": "c6310be2bf431f37b7112d91a7d153957caa87f0",
+    "kernel/sched/energy_aware_model.h": "f77f9e3f379a3c8d51edf73169e78119b2f4ee1e",
+    "kernel/sched/energy_aware_samsung_et.h": "25433e5b764e9966fc789d30291bc0263671ee40",
+    "arch/arm64/configs/exynos8895-dream2lte_defconfig": "13bd995dd18966d16bf2e6d21afdc196ea36c294"
+  }
+}

@@ -1,0 +1,230 @@
+name: ALice S8Plus LongPlus R2 - analyzed donor, bounded EGO port
+on:
+  push:
+    branches:
+      - agent/s8plus-longplus-research-r2-20261130
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    steps:
+      - name: Checkout dedicated ALice source branch
+        uses: actions/checkout@v4
+
+      - name: Checkout checksum-pinned genuine EGO boot input
+        uses: actions/checkout@v4
+        with:
+          repository: HaloT455/Vendor-45-
+          ref: 7c0f966009db44cebc302db87c27c529e4a872df
+          path: paired-boot-input
+          sparse-checkout: source/boot
+          filter: blob:none
+          persist-credentials: false
+
+      - name: Verify exact uploaded EGO input before repacking
+        run: |
+          python3 scripts/alice_prepare_boot_input.py --bundle paired-boot-input/source/boot --output boot-input/ALICE_original_boot.img
+
+      - name: Verify protected baseline and recorded donor evidence
+        run: |
+          python3 scripts/check_longplus_scope.py
+          (cd research/longplus-df777a05 && sha256sum -c SHA256SUMS)
+
+      - name: Install build tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            bc bison flex build-essential libssl-dev libelf-dev python3 wget tar xz-utils
+          sudo ln -sf /usr/bin/python3 /usr/bin/python
+
+      - name: Download toolchain
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/tools"
+          wget -q --show-progress -O "$HOME/tools/gcc.tar.xz" \
+            https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu.tar.xz
+          tar -xJf "$HOME/tools/gcc.tar.xz" -C "$HOME/tools"
+
+      - name: Configure compiler
+        run: |
+          echo "ARCH=arm64" >> "$GITHUB_ENV"
+          echo "CROSS_COMPILE=$HOME/tools/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-" >> "$GITHUB_ENV"
+          echo "KBUILD_BUILD_USER=alice" >> "$GITHUB_ENV"
+          echo "KBUILD_BUILD_HOST=s8plus-energy-aware" >> "$GITHUB_ENV"
+          echo "KBUILD_BUILD_VERSION=1" >> "$GITHUB_ENV"
+
+      - name: Generate strict energy-aware config
+        run: |
+          set -eux
+          make O=out-ea exynos8895-dream2lte_defconfig
+          scripts/config --file out-ea/.config \
+            --disable ALWAYS_PERMISSIVE \
+            --disable SECURITY_SELINUX_DEVELOP \
+            --disable LOCALVERSION_AUTO \
+            --enable CPU_FREQ_ENERGY_AWARE_ONLY \
+            --disable CPU_FREQ_GOV_PERFORMANCE \
+            --disable CPU_FREQ_DEFAULT_GOV_ENERGYSTEP \
+            --disable CPU_FREQ_GOV_ENERGYSTEP \
+            --disable CPU_FREQ_DEFAULT_GOV_SCHEDUTIL \
+            --disable CPU_FREQ_GOV_SCHEDUTIL \
+            --disable ALICE_BATTERY_RESERVE \
+            --disable LRU_GEN \
+            --disable LRU_GEN_ENABLED \
+            --enable CPU_FREQ_GOV_ENERGYAWARE \
+            --enable CPU_FREQ_DEFAULT_GOV_ENERGYAWARE \
+            --set-str LOCALVERSION "-Alice-S8P-LP-R2-KSU-LZ4KD"
+          make O=out-ea olddefconfig
+
+      - name: Assert strict energy-aware integration
+        run: |
+          set -eux
+          python3 scripts/check_energy_aware_only.py out-ea/.config
+          grep -q '^CONFIG_KSU=y$' out-ea/.config
+          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y$' out-ea/.config
+          grep -q '^# CONFIG_KSU_THRONE_TRACKER_ALWAYS_THREADED is not set$' out-ea/.config
+          grep -q '^CONFIG_ZRAM_DEF_COMP_LZ4KD=y$' out-ea/.config
+          grep -q '^CONFIG_CRYPTO_LZ4KD=y$' out-ea/.config
+          grep -Fxq 'CONFIG_EROFS_FS=y' out-ea/.config
+          grep -Fxq 'CONFIG_EROFS_FS_ZIP=y' out-ea/.config
+          grep -Fxq 'CONFIG_EROFS_FS_SECURITY=y' out-ea/.config
+          grep -Fxq 'CONFIG_LEDS_MAX77865_RGB=y' out-ea/.config
+          grep -Fxq 'CONFIG_PSI=y' out-ea/.config
+          grep -Fxq '# CONFIG_ANDROID_LOW_MEMORY_KILLER is not set' out-ea/.config
+          grep -Fxq '# CONFIG_ANDROID_SIMPLE_LMK is not set' out-ea/.config
+          grep -Fxq '# CONFIG_LRU_GEN is not set' out-ea/.config
+
+      - name: Verify real Samsung A53 energy costs and repacker syntax
+        run: |
+          set -euo pipefail
+          python3 -m py_compile scripts/alice_ci_boot_repack.py
+          python3 scripts/test_alice_energy_step_dts.py
+          python3 scripts/test_samsung_a53_ego_port.py
+          python3 scripts/test_ksu_auto_lsm_44.py
+          python3 scripts/test_alice_oc_states.py
+          python3 scripts/test_energy_aware_worker.py
+          grep -q 'sched-energy-costs' arch/arm64/boot/dts/exynos/exynos8895.dtsi
+          grep -q 'CPU_COST_1: core-core1' arch/arm64/boot/dts/exynos/exynos8895.dtsi
+          grep -q 'CLUSTER_COST_1: cluster-core1' arch/arm64/boot/dts/exynos/exynos8895.dtsi
+          grep -q 'sge_array\[' kernel/sched/energy.c
+          grep -q 'of_parse_phandle(cn, "sched-energy-costs"' kernel/sched/energy.c
+          grep -q 'init_sched_energy_costs();' arch/arm64/kernel/topology.c
+          grep -q 'init_cpu_topology();' arch/arm64/kernel/smp.c
+          grep -q 'et_compute_cpu_energy_8895' kernel/sched/energy_aware_samsung_et.h
+          grep -q 'ego_map_util_freq_8895' kernel/sched/cpufreq_energy_aware.c
+          test -s research/samsung-a53-exynos1280-ego-reference.c
+          test -s research/samsung-a53-exynos1280-energy-table-reference.c
+          grep -q 'eagov_opp_voltage' kernel/sched/cpufreq_energy_aware.c
+          grep -q 'eagov_append_oc_states' kernel/sched/cpufreq_energy_aware.c
+          grep -q 'max-freq = <2002000>;' arch/arm64/boot/dts/exynos/exynos8895-dream2lte_common.dtsi
+          grep -q 'max-freq = <2704000>;' arch/arm64/boot/dts/exynos/exynos8895-dream2lte_common.dtsi
+
+      - name: Compile changed governor and MGLRU-disabled memory paths first
+        run: |
+          set -o pipefail
+          make O=out-ea -j4 kernel/sched/cpufreq_energy_aware.o mm/rmap.o mm/vmscan.o 2>&1 | tee build-energy-aware.log
+
+      - name: Build Image and DTBs
+        run: |
+          set -o pipefail
+          make O=out-ea -j4 Image dtb.img 2>&1 | tee -a build-energy-aware.log
+
+      - name: Verify actual compiled symbols and publish
+        run: |
+          set -eux
+          test -s out-ea/arch/arm64/boot/Image
+          test -s out-ea/arch/arm64/boot/dtb.img
+          readelf -h out-ea/vmlinux | grep -Eq 'Machine:[[:space:]]+AArch64'
+          python3 scripts/check_energy_aware_only.py out-ea/.config --system-map out-ea/System.map
+          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y$' out-ea/.config
+          grep -Eq ' [tT] ksu_auto44_bprm_check$' out-ea/System.map
+          grep -Eq ' [tT] ksu_auto44_release_vfs_hook$' out-ea/System.map
+          grep -Eq ' [a-zA-Z] lz4kd_encode$' out-ea/System.map
+          grep -Eq ' [a-zA-Z] lz4kd_decode$' out-ea/System.map
+          grep -Eq ' [tT] psi_memstall_enter$' out-ea/System.map
+          grep -Eq ' [tT] psi_trigger_poll$' out-ea/System.map
+          grep -Eq ' [tT] erofs_fill_super$' out-ea/System.map
+          grep -Eq ' [tT] max77865_rgb_probe$' out-ea/System.map
+          grep -a -q 'energy_aware' out-ea/arch/arm64/boot/Image
+          mkdir -p artifact
+          cp out-ea/arch/arm64/boot/Image artifact/Image-energy-aware
+          cp out-ea/arch/arm64/boot/dtb.img artifact/dtb.img
+          cp out-ea/.config artifact/energy-aware.config
+          cp out-ea/System.map artifact/System.map
+          cp out-ea/vmlinux artifact/vmlinux
+          printf '%s\n' "$GITHUB_SHA" > artifact/SOURCE_COMMIT
+          (cd artifact && sha256sum Image-energy-aware dtb.img energy-aware.config System.map vmlinux SOURCE_COMMIT > SHA256SUMS)
+
+      - name: Upload kernel build outputs
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S8Plus-LongPlus-R2-Kernel-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+
+      - name: Upload failed build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S8Plus-LongPlus-R2-build-log-${{ github.sha }}
+          path: build-energy-aware.log
+          if-no-files-found: ignore
+
+      - name: Report missing original boot input
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') == '' }}
+        run: |
+          echo "::warning::Kernel built, but boot.img is NOT produced: boot-input/ALICE_original_boot.img (or .zip) is absent."
+          echo "Supply a real original boot image from this exact device/ROM. No synthetic ramdisk/header is used."
+
+      - name: Prepare genuine original Samsung boot image
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') != '' }}
+        run: |
+          set -euo pipefail
+          if [ -f boot-input/ALICE_original_boot.img ] && [ -f boot-input/ALICE_original_boot.zip ]; then
+            echo "::error::Provide ONE boot input, not both."
+            exit 1
+          fi
+          if [ -f boot-input/ALICE_original_boot.zip ]; then
+            test "$(unzip -Z1 boot-input/ALICE_original_boot.zip)" = "boot.img"
+            unzip -p boot-input/ALICE_original_boot.zip boot.img > "$RUNNER_TEMP/ALICE_original_boot.img"
+          else
+            cp boot-input/ALICE_original_boot.img "$RUNNER_TEMP/ALICE_original_boot.img"
+          fi
+          test -s "$RUNNER_TEMP/ALICE_original_boot.img"
+          printf 'ORIGINAL_BOOT=%s\n' "$RUNNER_TEMP/ALICE_original_boot.img" >> "$GITHUB_ENV"
+
+      - name: Repack real boot image with freshly compiled Image and DTB
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifact-boot
+          python3 scripts/alice_ci_boot_repack.py \
+            --original-boot "$ORIGINAL_BOOT" \
+            --image out-ea/arch/arm64/boot/Image \
+            --dtb out-ea/arch/arm64/boot/dtb.img \
+            --out artifact-boot/ALice_S8Plus_LongPlus_R2_UNTESTED_boot.img | tee artifact-boot/build-provenance.txt
+          echo "Source commit: $GITHUB_SHA" >> artifact-boot/build-provenance.txt
+          echo "Source branch: $GITHUB_REF_NAME" >> artifact-boot/build-provenance.txt
+          test "$(stat -c %s artifact-boot/ALice_S8Plus_LongPlus_R2_UNTESTED_boot.img)" -le 41943040
+          cp out-ea/.config artifact-boot/kernel.config
+          cp scripts/collect_s8plus_boot_r1.sh artifact-boot/
+          cp docs/ALICE_LONGPLUS_RESEARCH_R2.md artifact-boot/README.md
+          cp research/longplus-df777a05/manifest.json artifact-boot/donor-analysis-manifest.json
+          cp research/longplus-df777a05/protected-source.json artifact-boot/protected-source.json
+          sh -n scripts/collect_s8plus_boot_r1.sh
+          (cd artifact-boot && sha256sum ALice_S8Plus_LongPlus_R2_UNTESTED_boot.img kernel.config collect_s8plus_boot_r1.sh README.md donor-analysis-manifest.json protected-source.json build-provenance.txt > SHA256SUMS)
+          echo "TEST ONLY: NOT physically boot tested; original boot backup and recovery required." > artifact-boot/README-TEST-ONLY.txt
+
+      - name: Upload REAL Samsung energy-aware boot.img test artifact
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALice-S8Plus-LongPlus-R2-TEST-BOOT-${{ github.sha }}
+          path: artifact-boot/
+          if-no-files-found: error

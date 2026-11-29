@@ -1,0 +1,1814 @@
+[
+  {
+    "offset": "0xf20018",
+    "text": "Linux version 4.14.358-LongPlus-a51xx-2026-11-26 (Long@runnervm0j63q) (Neutron Clang version 19.0.0git) #1 SMP PREEMPT Thu Nov 26 23:31:32 +07 2026"
+  },
+  {
+    "offset": "0xf200ad",
+    "text": "%s version %s (Long@runnervm0j63q) (Neutron Clang version 19.0.0git) %s"
+  },
+  {
+    "offset": "0xf2aee0",
+    "text": "4.14.358-LongPlus-a51xx-2026-11-26 SMP preempt mod_unload aarch64"
+  },
+  {
+    "offset": "0x13f624b",
+    "text": "susfs_sus_kstat_spoof_vfs_statfs"
+  },
+  {
+    "offset": "0x13f626d",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_SET_UNAME -> ret: %d"
+  },
+  {
+    "offset": "0x13f62a2",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ENABLE_LOG -> ret: %d"
+  },
+  {
+    "offset": "0x13f62d8",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_SET_CMDLINE_OR_BOOTCONFIG -> ret: %d"
+  },
+  {
+    "offset": "0x1401639",
+    "text": "6KernelSU: Stop searching"
+  },
+  {
+    "offset": "0x1401655",
+    "text": "6KernelSU: save allow list, name: %s uid :%d, allow: %d"
+  },
+  {
+    "offset": "0x140168f",
+    "text": "6KernelSU: KEY_VOLUMEDOWN val: %d"
+  },
+  {
+    "offset": "0x14016bf",
+    "text": "6KernelSU: read_proxy: orig read finished, start append rc"
+  },
+  {
+    "offset": "0x14016fc",
+    "text": "6KernelSU: selinux_hide: kern_path err: %d"
+  },
+  {
+    "offset": "0x1401729",
+    "text": "6KernelSU: selinux_hide: transaction_ops->write hijacked!"
+  },
+  {
+    "offset": "0x1401765",
+    "text": "6KernelSU: attribute %s does not exist"
+  },
+  {
+    "offset": "0x140179e",
+    "text": "3KernelSU: check_safemode: copy_to_user failed"
+  },
+  {
+    "offset": "0x14017cf",
+    "text": "6KernelSU: do_nuke_ext4_sysfs: %s"
+  },
+  {
+    "offset": "0x1403df0",
+    "text": "susfs_add_sus_path_loop"
+  },
+  {
+    "offset": "0x1403e09",
+    "text": "6susfs:[%u][%d][%s] spoofing kstat for vfs_statfs, target_ino: %lu, target_dev: %u"
+  },
+  {
+    "offset": "0x1403e5e",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_TRY_UMOUNT -> ret: %d"
+  },
+  {
+    "offset": "0x1403e98",
+    "text": "6susfs:[%u][%d][%s] spoof path '%s' to '%s'"
+  },
+  {
+    "offset": "0x1403ec6",
+    "text": "3susfs:[%u][%d][%s]Failed opening file '%s'"
+  },
+  {
+    "offset": "0x1403ef4",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_SHOW_VARIANT -> ret: %d"
+  },
+  {
+    "offset": "0x1403f2c",
+    "text": "6susfs:[%u][%d][%s] '%s' detected, mask: 0x%x"
+  },
+  {
+    "offset": "0x140f0f1",
+    "text": "4KernelSU: install su session fd failed: %d"
+  },
+  {
+    "offset": "0x140f11f",
+    "text": "6KernelSU: avc_spoof/get_sid: su_sid not found!"
+  },
+  {
+    "offset": "0x140f151",
+    "text": "6KernelSU: throne_tracker: retrying (%d/10) in 100ms..."
+  },
+  {
+    "offset": "0x140f198",
+    "text": "3KernelSU: save_allow_list write version failed."
+  },
+  {
+    "offset": "0x140f1cb",
+    "text": "4KernelSU: feature: no set_handler for feature %u"
+  },
+  {
+    "offset": "0x140f1ff",
+    "text": "6KernelSU: read_iter_proxy: append error, totally appended %ld"
+  },
+  {
+    "offset": "0x140f252",
+    "text": "4KernelSU: ksu ioctl: permission denied for cmd=0x%x uid=%d"
+  },
+  {
+    "offset": "0x140f29f",
+    "text": "6KernelSU: allow root for: %d"
+  },
+  {
+    "offset": "0x140f2bf",
+    "text": "6KernelSU: sys_reboot: reply fail"
+  },
+  {
+    "offset": "0x14116cf",
+    "text": "susfs_show_map_vma_spoofer"
+  },
+  {
+    "offset": "0x14116ea",
+    "text": "susfs_sus_kstat_spoof_inotify_fdinfo"
+  },
+  {
+    "offset": "0x1411710",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_SUS_MAP -> ret: %d"
+  },
+  {
+    "offset": "0x1411746",
+    "text": "susfs_init"
+  },
+  {
+    "offset": "0x1411751",
+    "text": "susfs_sdcard_cleanup_fn"
+  },
+  {
+    "offset": "0x141176a",
+    "text": "3susfs:[%u][%d][%s]wd->inode is NULL"
+  },
+  {
+    "offset": "0x141c7ef",
+    "text": "3KernelSU: no mem for tw! skip mnt_ns magic for pid: %d."
+  },
+  {
+    "offset": "0x141c853",
+    "text": "3KernelSU: add_type: prealloc type_attr_map_array failed"
+  },
+  {
+    "offset": "0x141c88e",
+    "text": "4KernelSU: target type %s does not exist"
+  },
+  {
+    "offset": "0x141c8b9",
+    "text": "6KernelSU: sys_reboot: u_ptr: 0x%lx "
+  },
+  {
+    "offset": "0x141ee52",
+    "text": "3susfs:[%u][%d][%s]failed opening file '%s'"
+  },
+  {
+    "offset": "0x141ee80",
+    "text": "6susfs:[%u][%d][%s] re-flag AS_FLAGS_SUS_PATH on path '%s', inode->i_ino: '%lu', inode->i_state: 0x%lx"
+  },
+  {
+    "offset": "0x1429f67",
+    "text": "3KernelSU: feature: get_handler for %u failed: %d"
+  },
+  {
+    "offset": "0x1429fa3",
+    "text": "6KernelSU: read_iter_proxy: orig read finished, start append rc"
+  },
+  {
+    "offset": "0x1429fe5",
+    "text": "6KernelSU: %s: add ksu_rc_len failed: statbuf 0x%lx "
+  },
+  {
+    "offset": "0x142a01c",
+    "text": "6KernelSU: Cached su SID: %u"
+  },
+  {
+    "offset": "0x142a043",
+    "text": "3KernelSU: add_type: alloc type_datum failed."
+  },
+  {
+    "offset": "0x142a081",
+    "text": "3KernelSU: set_feature: failed for feature %u: %d"
+  },
+  {
+    "offset": "0x142bd75",
+    "text": "apply_kernelsu"
+  },
+  {
+    "offset": "0x142c371",
+    "text": "6susfs:[%u][%d][%s] flagged AS_FLAGS_SUS_PATH on pathname: '%s', fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_state: 0x%lx"
+  },
+  {
+    "offset": "0x142c3f5",
+    "text": "6susfs:[%u][%d][%s] updating target_ino from '%lu' to '%lu' for pathname: '%s' in SUS_KSTAT_HLIST"
+  },
+  {
+    "offset": "0x142c458",
+    "text": "susfs_sus_kstat_spoof_proc_fd_seq_show"
+  },
+  {
+    "offset": "0x142c47f",
+    "text": "CONFIG_KSU_SUSFS_SUS_KSTAT"
+  },
+  {
+    "offset": "0x142c49c",
+    "text": "6susfs:[%u][%d][%s] start monitoring path '%s' using fsnotify"
+  },
+  {
+    "offset": "0x142c4e9",
+    "text": "susfs_run_sus_path_loop"
+  },
+  {
+    "offset": "0x1437387",
+    "text": "6KernelSU: newfstatat su->sh!"
+  },
+  {
+    "offset": "0x14373a7",
+    "text": "3KernelSU: escape_with_root_profile failed: %ld"
+  },
+  {
+    "offset": "0x14373fd",
+    "text": "6KernelSU: ksu_show_allow_list"
+  },
+  {
+    "offset": "0x143741e",
+    "text": "4KernelSU: Failed to setgroups, invalid gid: %d"
+  },
+  {
+    "offset": "0x1437450",
+    "text": "4KernelSU: Failed to cache init SID: %d"
+  },
+  {
+    "offset": "0x143748b",
+    "text": "3KernelSU: sepol: %d failed."
+  },
+  {
+    "offset": "0x14374aa",
+    "text": "3KernelSU: add_type: prealloc type_val_to_struct_array failed"
+  },
+  {
+    "offset": "0x14374ea",
+    "text": "6KernelSU:   %-18s = 0x%08x"
+  },
+  {
+    "offset": "0x1437508",
+    "text": "3KernelSU: get_feature: failed for feature %u: %d"
+  },
+  {
+    "offset": "0x143753c",
+    "text": "3KernelSU: unaligned envp array!"
+  },
+  {
+    "offset": "0x143755f",
+    "text": "3KernelSU: truncated envp array!"
+  },
+  {
+    "offset": "0x14393a2",
+    "text": "kernelsu"
+  },
+  {
+    "offset": "0x1439be9",
+    "text": "3susfs:[%u][%d][%s]duplicated '%s' cannot be removed/added because it is used for reversed lookup only"
+  },
+  {
+    "offset": "0x1439c52",
+    "text": "6susfs:[%u][%d][%s] target_pathname: '%s', redirected_pathname: '%s', target_i_ino: '%lu', redirected_i_ino: '%lu', target_s_dev: '%lu', redirected_s_dev: '%lu', uid_scheme: '%d', reversed_lookup_only: %d, spoofed_mnt_id: %d, is successfully added to OPEN_REDIRECT_HLIST"
+  },
+  {
+    "offset": "0x1439d62",
+    "text": "CONFIG_KSU_SUSFS_OPEN_REDIRECT"
+  },
+  {
+    "offset": "0x1439d83",
+    "text": "6susfs:[%u][%d][%s] marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, fi->inode.i_sb->s_dev: %u, fi->nodeid: %llu, fi->inode.i_ino: %lu, fi->inode.i_state: 0x%lx, spoofed_mnt_id: '%d'"
+  },
+  {
+    "offset": "0x1439e5b",
+    "text": "6susfs:[%u][%d][%s] watching %s"
+  },
+  {
+    "offset": "0x14450b5",
+    "text": "6KernelSU: Found new base.apk at path: %s, is_manager: %d"
+  },
+  {
+    "offset": "0x14450f1",
+    "text": "6KernelSU: packages.list detected: %d"
+  },
+  {
+    "offset": "0x1445119",
+    "text": "3KernelSU: ksu_set_app_profile alloc failed"
+  },
+  {
+    "offset": "0x1445147",
+    "text": "3KernelSU: load_allow_list open file failed: %ld"
+  },
+  {
+    "offset": "0x144517a",
+    "text": "3KernelSU: invalid allowlist version: %d"
+  },
+  {
+    "offset": "0x14451a5",
+    "text": "6KernelSU: boot not completed, skip prune"
+  },
+  {
+    "offset": "0x14451d1",
+    "text": "6KernelSU: prune uid: %d, package: %s"
+  },
+  {
+    "offset": "0x14451f9",
+    "text": "3KernelSU: feature: set_handler for %u failed: %d"
+  },
+  {
+    "offset": "0x144523a",
+    "text": "6KernelSU: stop init_rc_hook"
+  },
+  {
+    "offset": "0x1445259",
+    "text": "6KernelSU: selinux_hide: priv_app_sid: %u"
+  },
+  {
+    "offset": "0x1445285",
+    "text": "3KernelSU: get_wrapper_fd: copy_from_user failed"
+  },
+  {
+    "offset": "0x14452b8",
+    "text": "6KernelSU: cmd_add_try_umount: %s is already here!"
+  },
+  {
+    "offset": "0x144780f",
+    "text": "6susfs: enable logging to kernel"
+  },
+  {
+    "offset": "0x1447830",
+    "text": "susfs_handle_sdcard_inode_event"
+  },
+  {
+    "offset": "0x1452df2",
+    "text": "3KernelSU: Failed to register kernel_umount feature handler"
+  },
+  {
+    "offset": "0x1452e2f",
+    "text": "drivers/../KernelSU/kernel/infra/file_wrapper.c"
+  },
+  {
+    "offset": "0x1452ea1",
+    "text": "3KernelSU: Failed to open directory: %s, err: %ld"
+  },
+  {
+    "offset": "0x1452ed5",
+    "text": "3KernelSU: update_uid: uid parse err"
+  },
+  {
+    "offset": "0x1452f06",
+    "text": "4KernelSU: ksu_initialize_selinux failed to allocate task work"
+  },
+  {
+    "offset": "0x1452f47",
+    "text": "3KernelSU: setup ksu cred failed."
+  },
+  {
+    "offset": "0x1452f6b",
+    "text": "4KernelSU: Failed to cache ksu_file SID: %d"
+  },
+  {
+    "offset": "0x1452f99",
+    "text": "3KernelSU: tsec == NULL!"
+  },
+  {
+    "offset": "0x1452fb4",
+    "text": "6KernelSU: sid '%u' is set for secctx_name '%s'"
+  },
+  {
+    "offset": "0x1452fe6",
+    "text": "6KernelSU: selinux_hide: slow_avc_audit: replace tsid: %u with priv_app_sid: %u"
+  },
+  {
+    "offset": "0x1453050",
+    "text": "6KernelSU: selinux_hide: selinux_transaction_write: destroy: %s "
+  },
+  {
+    "offset": "0x1453093",
+    "text": "6KernelSU: selinux_hide: found sel_handle_status_ops->open at 0x%lx"
+  },
+  {
+    "offset": "0x14530fd",
+    "text": "3KernelSU: set_feature: copy_from_user failed"
+  },
+  {
+    "offset": "0x145312d",
+    "text": "6KernelSU: cmd_add_try_umount: entry: %s"
+  },
+  {
+    "offset": "0x14558f3",
+    "text": "3susfs:[%u][%d][%s]target_pathname cannot be empty"
+  },
+  {
+    "offset": "0x1455928",
+    "text": "3susfs:[%u][%d][%s]failed opening target file '%s'"
+  },
+  {
+    "offset": "0x145595d",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_OPEN_REDIRECT -> ret: %d"
+  },
+  {
+    "offset": "0x1460c2c",
+    "text": "6KernelSU: avc_spoof/slow_avc_audit: replacing su_sid: %u with priv_app_sid: %u"
+  },
+  {
+    "offset": "0x1460c7e",
+    "text": "6KernelSU: avc_spoof/get_sid: su_sid: %u"
+  },
+  {
+    "offset": "0x1460ca9",
+    "text": "6KernelSU: avc_spoof/get_sid: priv_app_sid not found!"
+  },
+  {
+    "offset": "0x1460ce1",
+    "text": "3KernelSU: save_allow_list create file failed: %ld"
+  },
+  {
+    "offset": "0x1460d16",
+    "text": "3KernelSU: feature: invalid feature_id %u"
+  },
+  {
+    "offset": "0x1460d42",
+    "text": "6KernelSU: selinux_hide: tracking type: %s"
+  },
+  {
+    "offset": "0x1460d99",
+    "text": "6KernelSU: module mounted!"
+  },
+  {
+    "offset": "0x1460db6",
+    "text": "3KernelSU: uid_granted_root: copy_to_user failed"
+  },
+  {
+    "offset": "0x1460de9",
+    "text": "3KernelSU: nuke ext4 copy mnt failed: %ld\\n"
+  },
+  {
+    "offset": "0x1462e50",
+    "text": "3susfs:[%u][%d][%s]invalid uid scheme: %d"
+  },
+  {
+    "offset": "0x146dfc1",
+    "text": "6KernelSU: avc_spoof/exit: slow_avc_audit spoofing disabled!"
+  },
+  {
+    "offset": "0x146e01a",
+    "text": "6KernelSU: avc_spoof: no need to change"
+  },
+  {
+    "offset": "0x146e044",
+    "text": "4KernelSU: failed to get task_struct for PID 1"
+  },
+  {
+    "offset": "0x146e075",
+    "text": "4KernelSU: failed get path for init mount namespace: %ld"
+  },
+  {
+    "offset": "0x146e0b0",
+    "text": "3KernelSU: Add mark failed for %s (%d)"
+  },
+  {
+    "offset": "0x146e0d9",
+    "text": "6KernelSU: selinux_hide: kern_path %s ok!"
+  },
+  {
+    "offset": "0x146e122",
+    "text": "3KernelSU: get_allow_list: copy_to_user count failed"
+  },
+  {
+    "offset": "0x146e159",
+    "text": "3KernelSU: get_sulog_fd: unsupported flags 0x%x"
+  },
+  {
+    "offset": "0x146e18b",
+    "text": "6KernelSU: sys_reboot: ksu_change_ksuver to: %d"
+  },
+  {
+    "offset": "0x146e1bd",
+    "text": "6KernelSU: adb_root: set to %d"
+  },
+  {
+    "offset": "0x147069e",
+    "text": "susfs_update_sus_kstat"
+  },
+  {
+    "offset": "0x14706b6",
+    "text": "3susfs:[%u][%d][%s]failed to create thread susfs_sdcard_monitor"
+  },
+  {
+    "offset": "0x147bbc9",
+    "text": "6KernelSU: ksu_core_exit"
+  },
+  {
+    "offset": "0x147bbe4",
+    "text": "3KernelSU: failed to make root private, err: %d"
+  },
+  {
+    "offset": "0x147bc16",
+    "text": "6KernelSU: sha256 error"
+  },
+  {
+    "offset": "0x147bc30",
+    "text": "3KernelSU: save_allow_list write magic failed."
+  },
+  {
+    "offset": "0x147bc61",
+    "text": "6KernelSU: feature: feature management initialized"
+  },
+  {
+    "offset": "0x147bcb0",
+    "text": "6KernelSU: selinux_hide: sel_open_handle_status: served fake_page"
+  },
+  {
+    "offset": "0x147bcf4",
+    "text": "6KernelSU: target type %s does not exist"
+  },
+  {
+    "offset": "0x147bd27",
+    "text": "3KernelSU: get_hook_mode: copy_to_user failed"
+  },
+  {
+    "offset": "0x147bd57",
+    "text": "3KernelSU: get_version_tag: copy_to_user failed"
+  },
+  {
+    "offset": "0x147e00c",
+    "text": "susfs_add_sus_kstat"
+  },
+  {
+    "offset": "0x147e020",
+    "text": "susfs_try_umount"
+  },
+  {
+    "offset": "0x147e032",
+    "text": "3susfs:[%u][%d][%s]target_inode is NULL"
+  },
+  {
+    "offset": "0x14820ed",
+    "text": "/lib/firmware/updates/4.14.358-LongPlus-a51xx-2026-11-26"
+  },
+  {
+    "offset": "0x148a531",
+    "text": "6KernelSU: hook_manager: initializing.."
+  },
+  {
+    "offset": "0x148a55b",
+    "text": "3KernelSU: dentry_path_raw failed."
+  },
+  {
+    "offset": "0x148a580",
+    "text": "6KernelSU: set root profile, key: %s, uid: %d, gid: %d, context: %s"
+  },
+  {
+    "offset": "0x148a5c6",
+    "text": "6KernelSU: Cached init SID: %u"
+  },
+  {
+    "offset": "0x148a5f6",
+    "text": "3KernelSU: add_type: alloc key failed."
+  },
+  {
+    "offset": "0x148a61f",
+    "text": "6KernelSU: sulog: fd released"
+  },
+  {
+    "offset": "0x148a63f",
+    "text": "6KernelSU: boot_complete skipped (late load)"
+  },
+  {
+    "offset": "0x148a66e",
+    "text": "4KernelSU: safemode enabled!"
+  },
+  {
+    "offset": "0x148a68d",
+    "text": "3KernelSU: get_app_profile: copy_from_user failed"
+  },
+  {
+    "offset": "0x148a6c1",
+    "text": "6KernelSU: sys_reboot: ksu_set_manager_appid to: %d"
+  },
+  {
+    "offset": "0x148c996",
+    "text": "susfs_add_sus_path"
+  },
+  {
+    "offset": "0x148c9aa",
+    "text": "3susfs:[%u][%d][%s]failed opening redirected file '%s'"
+  },
+  {
+    "offset": "0x148c9e3",
+    "text": "3susfs:[%u][%d][%s]copy_to_user() failed"
+  },
+  {
+    "offset": "0x148ca0d",
+    "text": "CONFIG_KSU_SUSFS_SUS_MAP"
+  },
+  {
+    "offset": "0x148ca28",
+    "text": "6susfs:[%u][%d][%s] path not ready: %s (%d)"
+  },
+  {
+    "offset": "0x1497647",
+    "text": "6KernelSU: sulog: set to %d"
+  },
+  {
+    "offset": "0x1497665",
+    "text": "3KernelSU: Failed to register su_compat feature handler"
+  },
+  {
+    "offset": "0x149769f",
+    "text": "6KernelSU: hook_manager: exiting.."
+  },
+  {
+    "offset": "0x14976d6",
+    "text": "4KernelSU: pid: %d ,unknown mount namespace mode: %d"
+  },
+  {
+    "offset": "0x149770d",
+    "text": "6KernelSU: observer exit done"
+  },
+  {
+    "offset": "0x149772d",
+    "text": "3KernelSU: invalid groups_count in app_profile: %s"
+  },
+  {
+    "offset": "0x1497762",
+    "text": "4KernelSU: ksu_initialize_selinux failed to add task work"
+  },
+  {
+    "offset": "0x14977a7",
+    "text": "3KernelSU: Failed to prepare adbd's creds!"
+  },
+  {
+    "offset": "0x14977d4",
+    "text": "6KernelSU: selinux_hide: set to %d"
+  },
+  {
+    "offset": "0x14977f9",
+    "text": "3KernelSU: sepol: unknown cmd: %d"
+  },
+  {
+    "offset": "0x149781d",
+    "text": "3KernelSU: alloc xperms failed"
+  },
+  {
+    "offset": "0x149783e",
+    "text": "3KernelSU: Failed to register adb_root feature handler"
+  },
+  {
+    "offset": "0x1499a7c",
+    "text": "6susfs:[%u][%d][%s] target_pathname: '%s', umount options: %d, is successfully added to LH_TRY_UMOUNT_PATH"
+  },
+  {
+    "offset": "0x1499ae8",
+    "text": "susfs_set_avc_log_spoofing"
+  },
+  {
+    "offset": "0x1499b04",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ENABLE_AVC_LOG_SPOOFING -> ret: %d"
+  },
+  {
+    "offset": "0x1499b47",
+    "text": "3susfs:[%u][%d][%s]failed to prepare creds!"
+  },
+  {
+    "offset": "0x14a5677",
+    "text": "6KernelSU: su_compat: set to %d"
+  },
+  {
+    "offset": "0x14a5699",
+    "text": "6KernelSU: ksu_setprocattr: selinux_setprocattr found at 0x%lx "
+  },
+  {
+    "offset": "0x14a56db",
+    "text": "6KernelSU: avc_spoof/get_sid: priv_app_sid: %u"
+  },
+  {
+    "offset": "0x14a570c",
+    "text": "3KernelSU: no ksu cred! skip mnt_ns magic for pid: %d."
+  },
+  {
+    "offset": "0x14a5745",
+    "text": "3KernelSU: invalid app_profile key"
+  },
+  {
+    "offset": "0x14a576a",
+    "text": "6KernelSU: selinux_hide: tracking rule: %s %s"
+  },
+  {
+    "offset": "0x14a579a",
+    "text": "6KernelSU: selinux_hide: sid grab fail?"
+  },
+  {
+    "offset": "0x14a57c4",
+    "text": "3KernelSU: sepol: cmd #%u failed, cmd=%u subcmd=%u."
+  },
+  {
+    "offset": "0x14a57fa",
+    "text": "3KernelSU: sepol: %s cannot be ALL."
+  },
+  {
+    "offset": "0x14a5820",
+    "text": "4KernelSU: Type %s already exists"
+  },
+  {
+    "offset": "0x14a5844",
+    "text": "3KernelSU: add_type: insert symtab failed."
+  },
+  {
+    "offset": "0x14a5871",
+    "text": "6KernelSU: type %s is an attribute"
+  },
+  {
+    "offset": "0x14a58a2",
+    "text": "3KernelSU: nuke ext4 mnt path too long\\n"
+  },
+  {
+    "offset": "0x14a58cc",
+    "text": "6KernelSU: ksu fd released"
+  },
+  {
+    "offset": "0x14a7c60",
+    "text": "3susfs:[%u][%d][%s]fi is NULL"
+  },
+  {
+    "offset": "0x14a7c7f",
+    "text": "CONFIG_KSU_SUSFS_TRY_UMOUNT"
+  },
+  {
+    "offset": "0x14a7c9c",
+    "text": "CONFIG_KSU_SUSFS_HIDE_KSU_SUSFS_SYMBOLS"
+  },
+  {
+    "offset": "0x14b29d1",
+    "text": "4KernelSU: absolute pwd longer than: %d, skip restore pwd!!"
+  },
+  {
+    "offset": "0x14b2a0f",
+    "text": "6KernelSU: can't alloc sdesc"
+  },
+  {
+    "offset": "0x14b2a3f",
+    "text": "6KernelSU: read_iter_proxy: append %ld"
+  },
+  {
+    "offset": "0x14b2a68",
+    "text": "6KernelSU: read_iter_proxy: append done"
+  },
+  {
+    "offset": "0x14b2a92",
+    "text": "3KernelSU: failed setting sid for '%s', err: %d"
+  },
+  {
+    "offset": "0x14b2ad1",
+    "text": "3KernelSU: uid_should_umount: copy_to_user failed"
+  },
+  {
+    "offset": "0x14b518d",
+    "text": "6susfs:[%u][%d][%s] setting spoofed release: '%s', version: '%s'"
+  },
+  {
+    "offset": "0x14b51d0",
+    "text": "6susfs:[%u][%d][%s] spoof maps ino/dev/name for redirected path: '%s'"
+  },
+  {
+    "offset": "0x14b5218",
+    "text": "6susfs:[%u][%d][%s] pathname: '%s', is flagged as AS_FLAGS_SUS_MAP"
+  },
+  {
+    "offset": "0x14b525d",
+    "text": "3susfs:[%u][%d][%s]bufsize is not big enough to hold the string."
+  },
+  {
+    "offset": "0x14c0ec7",
+    "text": "6KernelSU: setprocattr (SELinux Hide) hooks initialized."
+  },
+  {
+    "offset": "0x14c0f02",
+    "text": "6KernelSU: %s: lock held on %s, bail out!"
+  },
+  {
+    "offset": "0x14c0f2e",
+    "text": "6KernelSU: Unsupported profile version: %d"
+  },
+  {
+    "offset": "0x14c0f5b",
+    "text": "4KernelSU: TIF_KSU_DISABLE_ESCAPE_WITH_ROOT found, don't escape!"
+  },
+  {
+    "offset": "0x14c0f9e",
+    "text": "6KernelSU: on_post_fs_data!"
+  },
+  {
+    "offset": "0x14c0fbc",
+    "text": "3KernelSU: nuke path err: %d"
+  },
+  {
+    "offset": "0x14c0fdb",
+    "text": "6KernelSU: Cached ksu_file SID: %u"
+  },
+  {
+    "offset": "0x14c1000",
+    "text": "3KernelSU: failed getting sid from secctx_name: %s, err: %d"
+  },
+  {
+    "offset": "0x14c103e",
+    "text": "6KernelSU: security_secctx_to_secid %s -> sid: %d, error: %d"
+  },
+  {
+    "offset": "0x14c108b",
+    "text": "3KernelSU: add_type: alloc val_to_name failed"
+  },
+  {
+    "offset": "0x14c10f4",
+    "text": "3KernelSU: cmd_add_try_umount: invalid operation %u"
+  },
+  {
+    "offset": "0x14c112a",
+    "text": "6KernelSU: escape to root for adb"
+  },
+  {
+    "offset": "0x14c3582",
+    "text": "6susfs:[%u][%d][%s] hiding path with ino '%lu'"
+  },
+  {
+    "offset": "0x14c35b3",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_SUS_KSTAT -> ret: %d"
+  },
+  {
+    "offset": "0x14c35ec",
+    "text": "6susfs:[%u][%d][%s] spoofing kstat for show_map_vma, target_ino: %lu, target_dev: %u"
+  },
+  {
+    "offset": "0x14c3643",
+    "text": "6susfs:[%u][%d][%s] spoofing kstat for inotify_fdinfo, target_ino: %lu, target_dev: %u"
+  },
+  {
+    "offset": "0x14c369c",
+    "text": "3susfs:[%u][%d][%s]buflen not big enough"
+  },
+  {
+    "offset": "0x14c36c7",
+    "text": "3susfs:[%u][%d][%s]out_spoofed_name cannot be NULL and *out_spoofed_name has to be NULL"
+  },
+  {
+    "offset": "0x14c3720",
+    "text": "CONFIG_KSU_SUSFS_SUS_MOUNT"
+  },
+  {
+    "offset": "0x14cec87",
+    "text": "3KernelSU: Failed to initialize sulog events: %d"
+  },
+  {
+    "offset": "0x14cecba",
+    "text": "6KernelSU: Crowning manager: %s(uid=%d)"
+  },
+  {
+    "offset": "0x14cecfd",
+    "text": "6KernelSU: nuke but module aren't mounted"
+  },
+  {
+    "offset": "0x14ced29",
+    "text": "3KernelSU: transive domain failed."
+  },
+  {
+    "offset": "0x14ced57",
+    "text": "4KernelSU: add_xperm_rule_raw cannot found node!"
+  },
+  {
+    "offset": "0x14ced8a",
+    "text": "6KernelSU: sulog: fd installed %d for pid %d"
+  },
+  {
+    "offset": "0x14cedca",
+    "text": "3KernelSU: get_version: copy_to_user failed"
+  },
+  {
+    "offset": "0x14cedf8",
+    "text": "3KernelSU: ksu_install_fd: failed to get unused fd"
+  },
+  {
+    "offset": "0x14cee2d",
+    "text": "3KernelSU: copy new env failed: %ld"
+  },
+  {
+    "offset": "0x14d113d",
+    "text": "3susfs:[%u][%d][%s]redirected_inode is NULL"
+  },
+  {
+    "offset": "0x14d116b",
+    "text": "3susfs:[%u][%d][%s]domain is not ksu, exiting the thread"
+  },
+  {
+    "offset": "0x14d11a6",
+    "text": "6susfs:[%u][%d][%s] ret: %d"
+  },
+  {
+    "offset": "0x14d11c4",
+    "text": "6susfs:[%u][%d][%s] cleaning up fsnotify sdcard watch"
+  },
+  {
+    "offset": "0x14dc2ba",
+    "text": "6KernelSU: faccessat su->sh!"
+  },
+  {
+    "offset": "0x14dc2d9",
+    "text": "6KernelSU: install fd for manager: %d"
+  },
+  {
+    "offset": "0x14dc301",
+    "text": "4KernelSU: call ksys_unshare failed: %ld"
+  },
+  {
+    "offset": "0x14dc32c",
+    "text": "6KernelSU: observer init done"
+  },
+  {
+    "offset": "0x14dc34c",
+    "text": "6KernelSU: load_allow_list read err: %zd"
+  },
+  {
+    "offset": "0x14dc377",
+    "text": "3KernelSU: feature: no handler provided for feature %u"
+  },
+  {
+    "offset": "0x14dc3b0",
+    "text": "3KernelSU: feature: feature %u not registered"
+  },
+  {
+    "offset": "0x14dc3e0",
+    "text": "6KernelSU: on_boot_completed!"
+  },
+  {
+    "offset": "0x14dc400",
+    "text": "6KernelSU: /init second_stage executed"
+  },
+  {
+    "offset": "0x14dc429",
+    "text": "6KernelSU: Cached zygote SID: %u"
+  },
+  {
+    "offset": "0x14dc44c",
+    "text": "3KernelSU: Failed to register selinux_hide feature handler"
+  },
+  {
+    "offset": "0x14dc489",
+    "text": "6KernelSU: SELinux permissive or disabled when handle policy!"
+  },
+  {
+    "offset": "0x14dc4ce",
+    "text": "3KernelSU: add_type: alloc type_attr_map_array failed"
+  },
+  {
+    "offset": "0x14dc521",
+    "text": "3KernelSU: get_manager_appid: copy_to_user failed"
+  },
+  {
+    "offset": "0x14dc555",
+    "text": "3KernelSU: get_feature: copy_from_user failed"
+  },
+  {
+    "offset": "0x14dc585",
+    "text": "4KernelSU: manage_mark: this supercalls is not implemented for manual hook."
+  },
+  {
+    "offset": "0x14deabe",
+    "text": "6susfs:[%u][%d][%s] flagged AS_FLAGS_SUS_PATH on pathname: '%s', ino: '%lu', inode->i_state: 0x%lx"
+  },
+  {
+    "offset": "0x14deb23",
+    "text": "6susfs:[%u][%d][%s] Initializing susfs_extra_works"
+  },
+  {
+    "offset": "0x14e9bc0",
+    "text": "6KernelSU: umount %s failed: %d"
+  },
+  {
+    "offset": "0x14e9be2",
+    "text": "3KernelSU: susfs: Failed adding task_work 'susfs_handle_setuid_tw', err: %d"
+  },
+  {
+    "offset": "0x14e9c30",
+    "text": "6KernelSU: path not ready: %s (%d)"
+  },
+  {
+    "offset": "0x14e9c55",
+    "text": "4KernelSU: Failed to setgroups, too large group: %d!"
+  },
+  {
+    "offset": "0x14e9c8c",
+    "text": "6KernelSU: volumedown_pressed_count: %d"
+  },
+  {
+    "offset": "0x14e9ccb",
+    "text": "6KernelSU: type %s does not exist"
+  },
+  {
+    "offset": "0x14e9cef",
+    "text": "6KernelSU: perm %s does not exist in class %s"
+  },
+  {
+    "offset": "0x14e9d1f",
+    "text": "6KernelSU: sys_reboot: ppptr: 0x%lx "
+  },
+  {
+    "offset": "0x14ebf0d",
+    "text": "6susfs:[%u][%d][%s] spoofing kstat for vfs_getattr_nosec, target_ino: %lu, target_dev: %u"
+  },
+  {
+    "offset": "0x14ebf68",
+    "text": "susfs_set_uname"
+  },
+  {
+    "offset": "0x14ebf78",
+    "text": "susfs_show_variant"
+  },
+  {
+    "offset": "0x14ebf8c",
+    "text": "3susfs:[%u][%d][%s]add mark failed for %s (%d)"
+  },
+  {
+    "offset": "0x14f70fb",
+    "text": "3KernelSU: ksu_mount: d_path failed, err: %lu"
+  },
+  {
+    "offset": "0x14f712b",
+    "text": "6KernelSU: avc_spoof/init: sid grab fail!"
+  },
+  {
+    "offset": "0x14f7157",
+    "text": "3KernelSU: add task work failed! skip mnt_ns magic for pid: %d."
+  },
+  {
+    "offset": "0x14f7199",
+    "text": "3KernelSU: update_uid: package or uid is NULL!"
+  },
+  {
+    "offset": "0x14f71ca",
+    "text": "6KernelSU: Searching manager..."
+  },
+  {
+    "offset": "0x14f71ec",
+    "text": "4KernelSU: ksu_set_app_profile: key changed: uid=%d orig=%s new=%s"
+  },
+  {
+    "offset": "0x14f7231",
+    "text": "6KernelSU: exec zygote, /data prepared, second_stage: %d"
+  },
+  {
+    "offset": "0x14f726c",
+    "text": "4KernelSU: Failed to cache zygote SID: %d"
+  },
+  {
+    "offset": "0x14f72af",
+    "text": "3KernelSU: secctx_name is NULL"
+  },
+  {
+    "offset": "0x14f8ef9",
+    "text": "4.14.358-LongPlus-a51xx-2026-11-26"
+  },
+  {
+    "offset": "0x14f9f57",
+    "text": "susfs_set_hide_sus_mnts_for_non_su_procs"
+  },
+  {
+    "offset": "0x14f9f81",
+    "text": "6susfs:[%u][%d][%s] is_fuse: %d, is_statically: '%d', target_ino: '%lu', target_pathname: '%s', spoofed_ino: '%lu', spoofed_dev: '%lu', spoofed_nlink: '%u', spoofed_size: '%u', spoofed_atime_tv_sec: '%ld', spoofed_mtime_tv_sec: '%ld', spoofed_ctime_tv_sec: '%ld', spoofed_atime_tv_nsec: '%ld', spoofed_mtime_tv_nsec: '%ld', spoofed_ctime_tv_nsec: '%ld', spoofed_blksize: '%lu', spoofed_blocks: '%llu', is successfully added to SUS_KSTAT_HLIST"
+  },
+  {
+    "offset": "0x14fa13e",
+    "text": "6susfs:[%u][%d][%s] spoofing kstat for proc_fd_seq_show, target_ino: %lu, target_dev: %u"
+  },
+  {
+    "offset": "0x14fa199",
+    "text": "6susfs:[%u][%d][%s] fake_cmdline_or_bootconfig is set"
+  },
+  {
+    "offset": "0x15059b9",
+    "text": "6KernelSU: Permissive SELinux, enforcing"
+  },
+  {
+    "offset": "0x15059e4",
+    "text": "3KernelSU: Failed to register sulog feature handler"
+  },
+  {
+    "offset": "0x1505a1a",
+    "text": "6KernelSU: avc_spoof/init: slow_avc_audit spoofing enabled!"
+  },
+  {
+    "offset": "0x1505a58",
+    "text": "4KernelSU: call setns failed: %ld"
+  },
+  {
+    "offset": "0x1505a7c",
+    "text": "3KernelSU: Unexpected v3 signature scheme found!"
+  },
+  {
+    "offset": "0x1505aaf",
+    "text": "3KernelSU: allowlist read version: %d failed"
+  },
+  {
+    "offset": "0x1505ade",
+    "text": "6KernelSU: read_proxy: append done"
+  },
+  {
+    "offset": "0x1505b03",
+    "text": "6KernelSU: %s: read statbuf 0x%lx failed "
+  },
+  {
+    "offset": "0x1505b40",
+    "text": "6KernelSU: selinux_hide: ksu_fake_status_page ready! seq=%d"
+  },
+  {
+    "offset": "0x1505b7e",
+    "text": "3KernelSU: sepol: invalid cmd header #%u."
+  },
+  {
+    "offset": "0x1505baa",
+    "text": "6KernelSU: source type %s does not exist"
+  },
+  {
+    "offset": "0x1505bd5",
+    "text": "6KernelSU: KernelSU IOCTL Commands:"
+  },
+  {
+    "offset": "0x1505c16",
+    "text": "6KernelSU: sys_reboot: original uname saved: %s %s"
+  },
+  {
+    "offset": "0x15083f2",
+    "text": "6susfs:[%u][%d][%s] redirect path '%s' to '%s', uid_scheme: %d"
+  },
+  {
+    "offset": "0x1512d2a",
+    "text": "3KernelSU: susfs: No enough memory"
+  },
+  {
+    "offset": "0x1512d4f",
+    "text": "3KernelSU: Failed to register avc spoof feature handler"
+  },
+  {
+    "offset": "0x1512d99",
+    "text": "4KernelSU: feature: no handler registered for %u"
+  },
+  {
+    "offset": "0x1512dd6",
+    "text": "3KernelSU: sepol: failed to read cmd header #%u."
+  },
+  {
+    "offset": "0x1512e09",
+    "text": "3KernelSU: sepol: failed to read cmd #%u arg #%u."
+  },
+  {
+    "offset": "0x1512e3d",
+    "text": "4KernelSU: ksu ioctl: unsupported command 0x%x"
+  },
+  {
+    "offset": "0x1512e7b",
+    "text": "3KernelSU: ksu_install_fd: failed to create anon inode file"
+  },
+  {
+    "offset": "0x1512eb9",
+    "text": "6KernelSU: ksu fd installed: %d for pid %d"
+  },
+  {
+    "offset": "0x1512ee6",
+    "text": "3KernelSU: libadbroot.so not exists, skip adb root. Please run `ksud install`"
+  },
+  {
+    "offset": "0x1515224",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_UPDATE_SUS_KSTAT -> ret: %d"
+  },
+  {
+    "offset": "0x1515260",
+    "text": "6susfs:[%u][%d][%s] marked AS_FLAGS_SUS_KSTAT on pathname: '%s', is_fuse: %d, inode->i_sb->s_dev: %u,  inode->i_ino: %lu, inode->i_state: 0x%lx, spoofed_mnt_id: '%d'"
+  },
+  {
+    "offset": "0x1515308",
+    "text": "6susfs:[%u][%d][%s] re-flag AS_FLAGS_SUS_PATH on path '%s', fi->inode.i_ino: '%lu', fi->inode.i_state: 0x%lx"
+  },
+  {
+    "offset": "0x152033c",
+    "text": "3KernelSU: Failed to allocate memory for %s"
+  },
+  {
+    "offset": "0x152036a",
+    "text": "4KernelSU: Failed to setgroups, ENOMEM for: %d"
+  },
+  {
+    "offset": "0x152039b",
+    "text": "4KernelSU: prepare_creds failed!"
+  },
+  {
+    "offset": "0x15203be",
+    "text": "3KernelSU: feature: register handler is NULL"
+  },
+  {
+    "offset": "0x1520410",
+    "text": "6KernelSU: type %s is not an attribute "
+  },
+  {
+    "offset": "0x152044a",
+    "text": "3KernelSU: get_app_profile: copy_to_user failed"
+  },
+  {
+    "offset": "0x152047c",
+    "text": "4KernelSU: write ld_preload when adb_root_handle_execve failed: %ld"
+  },
+  {
+    "offset": "0x1522726",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_SUS_PATH -> ret: %d"
+  },
+  {
+    "offset": "0x152275e",
+    "text": "3susfs:[%u][%d][%s]empty target_pathname"
+  },
+  {
+    "offset": "0x1522788",
+    "text": "susfs_mark_inode_sus_kstat"
+  },
+  {
+    "offset": "0x152e602",
+    "text": "6KernelSU: ksu_setprocattr: delete setprocattr LSM: %s"
+  },
+  {
+    "offset": "0x152e63b",
+    "text": "3KernelSU: open %s error."
+  },
+  {
+    "offset": "0x152e65c",
+    "text": "6KernelSU: manager pkg: %s"
+  },
+  {
+    "offset": "0x152e679",
+    "text": "6KernelSU: load_allow_uid, name: %s, uid: %d, allow: %d"
+  },
+  {
+    "offset": "0x152e6b3",
+    "text": "6KernelSU: read init.rc, comm: %s, rc_count: %zu"
+  },
+  {
+    "offset": "0x152e6e6",
+    "text": "6KernelSU: selinux_hide: sel_handle_status_ops->open hijacked!"
+  },
+  {
+    "offset": "0x152e727",
+    "text": "6KernelSU: class %s does not exist"
+  },
+  {
+    "offset": "0x152e74c",
+    "text": "4KernelSU: default type %s does not exist"
+  },
+  {
+    "offset": "0x152e792",
+    "text": "3KernelSU: get_feature: copy_to_user failed"
+  },
+  {
+    "offset": "0x1530cc2",
+    "text": "3susfs:[%u][%d][%s]FUSE fs is not supported for open_redirect feature"
+  },
+  {
+    "offset": "0x1530d09",
+    "text": "susfs_sdcard_monitor"
+  },
+  {
+    "offset": "0x153bf85",
+    "text": "6KernelSU: avc_spoof: set to %d"
+  },
+  {
+    "offset": "0x153bfa7",
+    "text": "4KernelSU: restore pwd failed: %d, path: %s"
+  },
+  {
+    "offset": "0x153bfd5",
+    "text": "6KernelSU: can't alloc alg %s"
+  },
+  {
+    "offset": "0x153bff5",
+    "text": "3KernelSU: Invalid context"
+  },
+  {
+    "offset": "0x153c012",
+    "text": "3KernelSU: too many app profile"
+  },
+  {
+    "offset": "0x153c034",
+    "text": "6KernelSU: migrated domain of profile: %s"
+  },
+  {
+    "offset": "0x153c060",
+    "text": "6KernelSU: feature: registered handler for %s (id=%u)"
+  },
+  {
+    "offset": "0x153c098",
+    "text": "6KernelSU: read_proxy: append %ld"
+  },
+  {
+    "offset": "0x153c0bc",
+    "text": "6KernelSU: %s: adding ksu_rc_len: %ld -> %ld "
+  },
+  {
+    "offset": "0x153c0ec",
+    "text": "3KernelSU: new_get_allow_list: copy_to_user count failed"
+  },
+  {
+    "offset": "0x153c127",
+    "text": "4KernelSU: Access envp when adb_root_handle_execve failed: %ld"
+  },
+  {
+    "offset": "0x153e08d",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_SUS_PATH_LOOP -> ret: %d"
+  },
+  {
+    "offset": "0x153e0c9",
+    "text": "susfs_set_cmdline_or_bootconfig"
+  },
+  {
+    "offset": "0x153e0e9",
+    "text": "susfs_get_enabled_features"
+  },
+  {
+    "offset": "0x1549313",
+    "text": "4KernelSU: failed to find pid_struct for PID 1"
+  },
+  {
+    "offset": "0x1549344",
+    "text": "4KernelSU: failed to get an unused fd: %d"
+  },
+  {
+    "offset": "0x1549370",
+    "text": "6KernelSU: error: cannot find eocd"
+  },
+  {
+    "offset": "0x1549395",
+    "text": "4KernelSU: Already root, don't escape!"
+  },
+  {
+    "offset": "0x15493be",
+    "text": "3KernelSU: Failed to prepare init's creds!"
+  },
+  {
+    "offset": "0x15493eb",
+    "text": "3KernelSU: feature: invalid parameters"
+  },
+  {
+    "offset": "0x1549414",
+    "text": "6KernelSU: feature: feature management cleaned up"
+  },
+  {
+    "offset": "0x1549448",
+    "text": "4KernelSU: source type %s does not exist"
+  },
+  {
+    "offset": "0x1549473",
+    "text": "6KernelSU: boot_complete triggered"
+  },
+  {
+    "offset": "0x1549498",
+    "text": "6KernelSU: wipe_umount_list: removing entry: %s"
+  },
+  {
+    "offset": "0x15494ca",
+    "text": "3KernelSU: install ksu fd reply err"
+  },
+  {
+    "offset": "0x154af0f",
+    "text": "__initcall__kmod_kernelsu"
+  },
+  {
+    "offset": "0x154b5e6",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_ADD_SUS_KSTAT_STATICALLY -> ret: %d"
+  },
+  {
+    "offset": "0x154b629",
+    "text": "susfs_open_redirect_spoof_do_sys_openat"
+  },
+  {
+    "offset": "0x154b651",
+    "text": "susfs_add_sus_map"
+  },
+  {
+    "offset": "0x154b663",
+    "text": "CONFIG_KSU_SUSFS_SPOOF_UNAME"
+  },
+  {
+    "offset": "0x154b681",
+    "text": "CONFIG_KSU_SUSFS_SPOOF_CMDLINE_OR_BOOTCONFIG"
+  },
+  {
+    "offset": "0x154b6b0",
+    "text": "6susfs:[%u][%d][%s] susfs is initialized! version: v2.3.0 "
+  },
+  {
+    "offset": "0x154b6ec",
+    "text": "susfs_sdcard_monitor_fn"
+  },
+  {
+    "offset": "0x1556419",
+    "text": "3KernelSU: prepare cred failed!"
+  },
+  {
+    "offset": "0x155643b",
+    "text": "6KernelSU: kernel_umount: set to %d"
+  },
+  {
+    "offset": "0x1556477",
+    "text": "6KernelSU: sha256: %s, expected: %s"
+  },
+  {
+    "offset": "0x155649d",
+    "text": "6KernelSU: manager is uninstalled, invalidate it!"
+  },
+  {
+    "offset": "0x15564ed",
+    "text": "4KernelSU: Failed to cache kernel su domain SID: %d"
+  },
+  {
+    "offset": "0x1556531",
+    "text": "3KernelSU: sepol: unknown subcmd: %d"
+  },
+  {
+    "offset": "0x1556558",
+    "text": "4KernelSU: class %s does not exist"
+  },
+  {
+    "offset": "0x155657d",
+    "text": "6KernelSU: default type %s does not exist"
+  },
+  {
+    "offset": "0x15565bb",
+    "text": "6KernelSU: post-fs-data skipped (late load)"
+  },
+  {
+    "offset": "0x15565e9",
+    "text": "3KernelSU: new_get_allow_list: copy_to_user uids failed"
+  },
+  {
+    "offset": "0x1556623",
+    "text": "6KernelSU: sys_reboot: spoofing kernel to: %s - %s"
+  },
+  {
+    "offset": "0x1558913",
+    "text": "susfs_generic_fillattr_spoofer"
+  },
+  {
+    "offset": "0x1558932",
+    "text": "susfs_add_open_redirect"
+  },
+  {
+    "offset": "0x1563f9c",
+    "text": "6KernelSU: LSM hooks initialized."
+  },
+  {
+    "offset": "0x1563fc0",
+    "text": "4KernelSU: no mem for pwd buffer, skip restore pwd!!"
+  },
+  {
+    "offset": "0x1564004",
+    "text": "4KernelSU: throne_tracker: giving up after 10 retries."
+  },
+  {
+    "offset": "0x156403d",
+    "text": "6KernelSU: allowlist version: %d"
+  },
+  {
+    "offset": "0x1564060",
+    "text": "6KernelSU: selinux_hide: found transaction_ops->write at 0x%lx "
+  },
+  {
+    "offset": "0x15640a2",
+    "text": "3KernelSU: add_filename_trans: Failed to alloc datum"
+  },
+  {
+    "offset": "0x156644b",
+    "text": "6susfs:[%u][%d][%s] target_pathname: '%s', is successfully added to LH_SUS_PATH_LOOP"
+  },
+  {
+    "offset": "0x15664a2",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_SHOW_ENABLED_FEATURES -> ret: %d"
+  },
+  {
+    "offset": "0x1570b7b",
+    "text": "3KernelSU: Failed to get package name from apk path: %s"
+  },
+  {
+    "offset": "0x1570bb5",
+    "text": "6KernelSU: Search manager finished"
+  },
+  {
+    "offset": "0x1570bda",
+    "text": "6KernelSU: uid :%d, allow: %d"
+  },
+  {
+    "offset": "0x1570bfa",
+    "text": "3KernelSU: allowlist file invalid: %d!"
+  },
+  {
+    "offset": "0x1570c23",
+    "text": "4KernelSU: feature: no get_handler for feature %u"
+  },
+  {
+    "offset": "0x1570c9b",
+    "text": "6KernelSU: sys_reboot: u_pptr: 0x%lx "
+  },
+  {
+    "offset": "0x1570cc3",
+    "text": "4KernelSU: Access filename when adb_root_handle_execve failed: %ld"
+  },
+  {
+    "offset": "0x1570d08",
+    "text": "3KernelSU: access libadbroot.so failed: %ld, skip adb root"
+  },
+  {
+    "offset": "0x1572d12",
+    "text": "6susfs:[%u][%d][%s] susfs_is_hide_sus_mnts_for_non_su_procs_enabled: %d"
+  },
+  {
+    "offset": "0x1572d5b",
+    "text": "susfs_add_try_umount"
+  },
+  {
+    "offset": "0x1572d70",
+    "text": "susfs_enable_log"
+  },
+  {
+    "offset": "0x1572d81",
+    "text": "CONFIG_KSU_SUSFS_SUS_PATH"
+  },
+  {
+    "offset": "0x1572d9c",
+    "text": "CONFIG_KSU_SUSFS_ENABLE_LOG"
+  },
+  {
+    "offset": "0x1572dba",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_SHOW_VERSION -> ret: %d"
+  },
+  {
+    "offset": "0x1572df1",
+    "text": "susfs_start_sdcard_monitor_fn"
+  },
+  {
+    "offset": "0x157dba9",
+    "text": "4KernelSU: ksud inaccesible, aplicando fallback a sh"
+  },
+  {
+    "offset": "0x157dc1a",
+    "text": "4KernelSU: failed open file for init mount namespace: %ld"
+  },
+  {
+    "offset": "0x157dc56",
+    "text": "3KernelSU: Path too long: %s/%.*s"
+  },
+  {
+    "offset": "0x157dc7a",
+    "text": "6KernelSU: set app profile, key: %s, uid: %d, umount modules: %d"
+  },
+  {
+    "offset": "0x157dcbd",
+    "text": "3KernelSU: invalid selinux_domain in app_profile: %s"
+  },
+  {
+    "offset": "0x157dcf4",
+    "text": "6KernelSU: on_module_mounted!"
+  },
+  {
+    "offset": "0x157dd14",
+    "text": "6KernelSU: %s: added ksu_rc_len "
+  },
+  {
+    "offset": "0x157dd37",
+    "text": "6KernelSU: selinux_hide: ksu_sid: %u"
+  },
+  {
+    "offset": "0x157dd5e",
+    "text": "6KernelSU: selinux_hide: closing down hooks!"
+  },
+  {
+    "offset": "0x157dd97",
+    "text": "6KernelSU: Could not set bit in permissive map"
+  },
+  {
+    "offset": "0x157ddc8",
+    "text": "6KernelSU: No class is specified, cannot add perm [%s] "
+  },
+  {
+    "offset": "0x157de02",
+    "text": "3KernelSU: add_filename_trans: Failed to alloc name"
+  },
+  {
+    "offset": "0x157de38",
+    "text": "3KernelSU: add_filename_trans: hashtab_insert failed"
+  },
+  {
+    "offset": "0x157de6f",
+    "text": "3KernelSU: set_app_profile: copy_from_user failed"
+  },
+  {
+    "offset": "0x157dea3",
+    "text": "6KernelSU: cmd_add_try_umount: entry removed: %s"
+  },
+  {
+    "offset": "0x157ded6",
+    "text": "3KernelSU: alloc tmp env failed"
+  },
+  {
+    "offset": "0x1580471",
+    "text": "6susfs: disable logging to kernel"
+  },
+  {
+    "offset": "0x1580493",
+    "text": "susfs_open_redirect_spoof_show_map_vma_srcu"
+  },
+  {
+    "offset": "0x15804c0",
+    "text": "6susfs:[%u][%d][%s] susfs_is_avc_log_spoofing_enabled: %d"
+  },
+  {
+    "offset": "0x158b45b",
+    "text": "4KernelSU: install manager fd add task_work failed"
+  },
+  {
+    "offset": "0x158b490",
+    "text": "6KernelSU: KEY_VOLUMEDOWN pressed max times, safe mode detected!"
+  },
+  {
+    "offset": "0x158b4d3",
+    "text": "6KernelSU: stop input_hook"
+  },
+  {
+    "offset": "0x158b4f0",
+    "text": "6KernelSU: read_proxy: append error, totally appended %ld"
+  },
+  {
+    "offset": "0x158b52c",
+    "text": "6KernelSU: selinux_hide: setprocattr: destroy: %s"
+  },
+  {
+    "offset": "0x158b560",
+    "text": "6KernelSU: SELinux permissive or disabled, apply rules!"
+  },
+  {
+    "offset": "0x158b59a",
+    "text": "3KernelSU: add_type: alloc type_val_to_struct failed"
+  },
+  {
+    "offset": "0x158b5de",
+    "text": "3KernelSU: get_sulog_fd: copy_from_user failed"
+  },
+  {
+    "offset": "0x158dad7",
+    "text": "3susfs:[%u][%d][%s]inode is NULL"
+  },
+  {
+    "offset": "0x158daf9",
+    "text": "susfs_is_inode_sus_path"
+  },
+  {
+    "offset": "0x158db12",
+    "text": "6susfs:[%u][%d][%s] CMD_SUSFS_hide_sus_mnts_for_non_su_procs -> ret: %d"
+  },
+  {
+    "offset": "0x158db5c",
+    "text": "6susfs:[%u][%d][%s] umounting '%s' for uid: %u"
+  },
+  {
+    "offset": "0x158db8c",
+    "text": "susfs_open_redirect_spoof_vfs_readlink"
+  },
+  {
+    "offset": "0x158dbb3",
+    "text": "susfs_open_redirect_spoof_do_proc_readlink"
+  },
+  {
+    "offset": "0x158dbdf",
+    "text": "6susfs:[%u][%d][%s] deferring cleanup for 5 seconds"
+  },
+  {
+    "offset": "0x1598e6b",
+    "text": "6KernelSU: late load mode, skipping kprobe hooks"
+  },
+  {
+    "offset": "0x1598e9e",
+    "text": "6KernelSU: sys_execve su found"
+  },
+  {
+    "offset": "0x1598ebf",
+    "text": "4KernelSU: get absolute pwd failed: %ld"
+  },
+  {
+    "offset": "0x1598ee9",
+    "text": "3KernelSU: error: cannot allocate memory for eocd"
+  },
+  {
+    "offset": "0x1598f1d",
+    "text": "6KernelSU: throne_tracker: %s not ready yet: %ld"
+  },
+  {
+    "offset": "0x1598f50",
+    "text": "6KernelSU: watching %s"
+  },
+  {
+    "offset": "0x1598f69",
+    "text": "4KernelSU: feature: handler for %u already registered, overwriting"
+  },
+  {
+    "offset": "0x1598fae",
+    "text": "6KernelSU: feature: unregistered handler for id=%u"
+  },
+  {
+    "offset": "0x1598fe3",
+    "text": "6KernelSU: %s: stat init.rc "
+  },
+  {
+    "offset": "0x1599010",
+    "text": "6KernelSU: post-fs-data triggered"
+  },
+  {
+    "offset": "0x1599034",
+    "text": "6KernelSU: cmd_add_try_umount: %s added!"
+  },
+  {
+    "offset": "0x159905f",
+    "text": "4KernelSU: write ld_library_path when adb_root_handle_execve failed: %ld"
+  },
+  {
+    "offset": "0x159adf6",
+    "text": "3susfs:[%u][%d][%s]Unsupported mnt_mode: %d"
+  },
+  {
+    "offset": "0x159ae23",
+    "text": "susfs_show_version"
+  },
+  {
+    "offset": "0x159ae37",
+    "text": "6susfs:[%u][%d][%s] set susfs_is_sdcard_android_data_decrypted to true"
+  },
+  {
+    "offset": "0x159e9e6",
+    "text": "/lib/firmware/4.14.358-LongPlus-a51xx-2026-11-26"
+  },
+  {
+    "offset": "0x15a66ec",
+    "text": "6KernelSU: do_execveat_common su found"
+  },
+  {
+    "offset": "0x15a6715",
+    "text": "3KernelSU: ksu_fdwrapper: getfile failed: %ld"
+  },
+  {
+    "offset": "0x15a6745",
+    "text": "6KernelSU: Skipping directory: %.*s"
+  },
+  {
+    "offset": "0x15a676b",
+    "text": "3KernelSU: Failed to set app profile: invalid profile!"
+  },
+  {
+    "offset": "0x15a67a4",
+    "text": "6KernelSU: on_post_fs_data already done"
+  },
+  {
+    "offset": "0x15a67ce",
+    "text": "6KernelSU: /system/bin/init second_stage executed"
+  },
+  {
+    "offset": "0x15a6802",
+    "text": "6KernelSU: stop execve_hook"
+  },
+  {
+    "offset": "0x15a6820",
+    "text": "3KernelSU: add_type: prealloc val_to_name_types failed"
+  },
+  {
+    "offset": "0x15a6859",
+    "text": "3KernelSU: add_filename_trans: Failed to alloc new_key"
+  },
+  {
+    "offset": "0x15a6892",
+    "text": "3KernelSU: get_allow_list: copy_to_user uids failed"
+  },
+  {
+    "offset": "0x15a68c8",
+    "text": "6KernelSU: cmd_add_try_umount: total_size: %zu"
+  },
+  {
+    "offset": "0x15a68f8",
+    "text": "v3.0.1-legacy"
+  },
+  {
+    "offset": "0x233ca2e",
+    "text": "4.14.358-LongPlus-a51xx-2026-11-26"
+  }
+]

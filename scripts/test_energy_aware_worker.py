@@ -31,6 +31,7 @@ typedef int64_t s64;
 #define NR_CPUS 2
 #define CPUFREQ_RELATION_L 0
 #define SCHED_CPUFREQ_DL 1
+#define TICK_NSEC 4000000ULL
 #define READ_ONCE(x) (x)
 static bool eagov_allow_oc, eagov_auto_oc;
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
@@ -244,9 +245,29 @@ int main(void) {
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
     eagov_cpus[0].iowait.boost = 200;
     eagov_cpus[0].iowait.pending = true;
+    eagov_cpus[0].iowait.initialized = true;
+    eagov_cpus[0].iowait.last_update = now + 10000000ULL;
     request(40); drain(); assert(last_applied == 200 && !state.oc_active);
     eagov_cpus[0].iowait.pending = true;
+    eagov_cpus[0].iowait.last_update = now + 10000000ULL;
     request(40); drain(); assert(!state.oc_active && state.oc_entries == 0);
+
+    /* A sibling inside WALT's sample window cannot retain stale I/O boost.
+     * Its real utilization remains valid; the I/O timer is independent.
+     */
+    reset(); mask = 3;
+    eagov_cpus[1] = (struct eagov_cpu){
+        .time = 10000000ULL, .util = 120, .valid = true,
+        .iowait = { .last_update = 10000000ULL, .boost = 200,
+                    .pending = true, .initialized = true }
+    };
+    request_at(40, 10000000ULL + TICK_NSEC); drain();
+    assert(eagov_cpus[1].iowait.boost == 200); /* exact tick still live */
+    request_at(40, 10000000ULL + TICK_NSEC + 1); drain();
+    assert(eagov_cpus[1].iowait.boost == 0 && !eagov_cpus[1].iowait.pending);
+    assert(state.last_peak == 120); /* preserve WALT utilization */
+    request_at(40, now + EAGOV_DOWN_NS); drain();
+    assert(last_applied == 200); /* real peer demand still selects native OPP */
 
     struct eagov_iowait io = {0};
     u64 wake = 1;
@@ -262,6 +283,9 @@ int main(void) {
     assert(eagov_iowait_apply(&io, 0, 200) == 0);
     eagov_iowait_update(&io, 1, false, 200, 4000000ULL);
     assert(io.boost == 0 && !io.pending); /* clock discontinuity */
+    eagov_iowait_update(&io, 100, true, 200, TICK_NSEC);
+    eagov_iowait_expire(&io, 99, TICK_NSEC);
+    assert(io.boost == 0 && !io.pending); /* shared-scan clock rollback */
     puts("PASS: EGO worker, responsive OC, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
