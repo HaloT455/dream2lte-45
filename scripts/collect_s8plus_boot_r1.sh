@@ -20,7 +20,8 @@ for policy in /sys/devices/system/cpu/cpufreq/policy*; do
     for field in affected_cpus scaling_driver scaling_governor scaling_min_freq \
         scaling_max_freq cpuinfo_min_freq cpuinfo_max_freq cpuinfo_cur_freq \
         scaling_cur_freq scaling_available_frequencies stats/time_in_state \
-        energy_aware/oc_status energy_aware/energy_states; do
+        energy_aware/oc_status energy_aware/energy_steps energy_aware/energy_step \
+        energy_aware/idle_ratios energy_aware/predicted_energy; do
         show "$policy/$field"
     done
 done
@@ -49,3 +50,23 @@ printf '\n[filtered kernel events]\n'
 dmesg 2>/dev/null | grep -iE \
     'energy_aware|lru_gen|panel|decon|dsim|ccic|s2mm|pdo|pdic|power_list|sec_bat|muic|afc|max77865' \
     | tail -n 600
+
+# Read-only baseline for RAM pressure, suspend and storage latency comparison.
+for node in /proc/pressure/cpu /proc/pressure/memory /proc/pressure/io \
+    /proc/meminfo /proc/vmstat /proc/diskstats /proc/swaps \
+    /sys/block/zram0/comp_algorithm /sys/block/zram0/mm_stat \
+    /sys/block/zram0/io_stat /sys/power/suspend_stats \
+    /sys/kernel/debug/suspend_stats; do
+    show "$node"
+done
+for cpu in /sys/devices/system/cpu/cpu[0-9]*; do
+    for state in "$cpu"/cpuidle/state*; do
+        [ -d "$state" ] || continue
+        for field in name time usage; do show "$state/$field"; done
+    done
+done
+for disk in /sys/block/sd* /sys/block/mmcblk*; do
+    [ -d "$disk" ] || continue
+    show "$disk/queue/scheduler"
+    show "$disk/stat"
+done
