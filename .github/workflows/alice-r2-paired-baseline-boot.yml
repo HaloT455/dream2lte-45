@@ -1,4 +1,4 @@
-name: ALice S8Plus R2 paired baseline - fresh boot candidate
+name: ALICE S8Plus R3 EROFS readlink boot candidate
 on:
   push:
     branches:
@@ -128,6 +128,118 @@ jobs:
         run: |
           set -o pipefail
           make O=out-ea -j4 kernel/sched/cpufreq_energy_aware.o mm/rmap.o mm/vmscan.o 2>&1 | tee build-energy-aware.log
+
+      - name: Verify R3 EROFS symlink callback at compile time
+        run: |
+          set -Eeuo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          s = Path("fs/erofs/inode.c").read_text()
+          for n in ("erofs_symlink_iops", "erofs_fast_symlink_iops"):
+              m = re.search(r"const struct inode_operations " + n + r"\s*=\s*\{(.*?)\};", s, re.S)
+              assert m and m[1].count(".readlink = generic_readlink,") == 1, n
+          PY
+          make O=out-ea -j4 fs/erofs/inode.o
+          "${CROSS_COMPILE}nm" -u out-ea/fs/erofs/inode.o | grep -E ' U generic_readlink        run: |
+          set -o pipefail
+          make O=out-ea -j4 Image dtb.img 2>&1 | tee -a build-energy-aware.log
+
+      - name: Verify actual compiled symbols and publish
+        run: |
+          set -eux
+          test -s out-ea/arch/arm64/boot/Image
+          test -s out-ea/arch/arm64/boot/dtb.img
+          readelf -h out-ea/vmlinux | grep -Eq 'Machine:[[:space:]]+AArch64'
+          python3 scripts/check_energy_aware_only.py out-ea/.config --system-map out-ea/System.map
+          grep -q '^CONFIG_KSU_LSM_SECURITY_HOOKS=y$' out-ea/.config
+          grep -Eq ' [tT] ksu_auto44_bprm_check$' out-ea/System.map
+          grep -Eq ' [tT] ksu_auto44_release_vfs_hook$' out-ea/System.map
+          grep -Eq ' [a-zA-Z] lz4kd_encode$' out-ea/System.map
+          grep -Eq ' [a-zA-Z] lz4kd_decode$' out-ea/System.map
+          grep -Eq ' [tT] psi_memstall_enter$' out-ea/System.map
+          grep -Eq ' [tT] psi_trigger_poll$' out-ea/System.map
+          grep -Eq ' [tT] erofs_fill_super$' out-ea/System.map
+          grep -Eq ' [tT] max77865_rgb_probe$' out-ea/System.map
+          grep -a -q 'energy_aware' out-ea/arch/arm64/boot/Image
+          mkdir -p artifact
+          cp out-ea/arch/arm64/boot/Image artifact/Image-energy-aware
+          cp out-ea/arch/arm64/boot/dtb.img artifact/dtb.img
+          cp out-ea/.config artifact/energy-aware.config
+          cp out-ea/System.map artifact/System.map
+          cp out-ea/vmlinux artifact/vmlinux
+          printf '%s\n' "$GITHUB_SHA" > artifact/SOURCE_COMMIT
+          (cd artifact && sha256sum Image-energy-aware dtb.img energy-aware.config System.map vmlinux SOURCE_COMMIT > SHA256SUMS)
+
+      - name: Upload kernel build outputs
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALICE-S8Plus-R3-Kernel-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+
+      - name: Upload failed build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALICE-S8Plus-R3-build-log-${{ github.sha }}
+          path: build-energy-aware.log
+          if-no-files-found: ignore
+
+      - name: Report missing original boot input
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') == '' }}
+        run: |
+          echo "::warning::Kernel built, but boot.img is NOT produced: boot-input/ALICE_original_boot.img (or .zip) is absent."
+          echo "Supply a real original boot image from this exact device/ROM. No synthetic ramdisk/header is used."
+
+      - name: Prepare genuine original Samsung boot image
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') != '' }}
+        run: |
+          set -euo pipefail
+          if [ -f boot-input/ALICE_original_boot.img ] && [ -f boot-input/ALICE_original_boot.zip ]; then
+            echo "::error::Provide ONE boot input, not both."
+            exit 1
+          fi
+          if [ -f boot-input/ALICE_original_boot.zip ]; then
+            test "$(unzip -Z1 boot-input/ALICE_original_boot.zip)" = "boot.img"
+            unzip -p boot-input/ALICE_original_boot.zip boot.img > "$RUNNER_TEMP/ALICE_original_boot.img"
+          else
+            cp boot-input/ALICE_original_boot.img "$RUNNER_TEMP/ALICE_original_boot.img"
+          fi
+          test -s "$RUNNER_TEMP/ALICE_original_boot.img"
+          printf 'ORIGINAL_BOOT=%s\n' "$RUNNER_TEMP/ALICE_original_boot.img" >> "$GITHUB_ENV"
+
+      - name: Repack real boot image with freshly compiled Image and DTB
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') != '' }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifact-boot
+          python3 scripts/alice_ci_boot_repack.py \
+            --original-boot "$ORIGINAL_BOOT" \
+            --image out-ea/arch/arm64/boot/Image \
+            --dtb out-ea/arch/arm64/boot/dtb.img \
+            --out artifact-boot/boot.img | tee artifact-boot/build-provenance.txt
+          echo "Source commit: $GITHUB_SHA" >> artifact-boot/build-provenance.txt
+          echo "Source branch: $GITHUB_REF_NAME" >> artifact-boot/build-provenance.txt
+          test "$(stat -c %s artifact-boot/boot.img)" -le 41943040
+          cp out-ea/.config artifact-boot/kernel.config
+          cp scripts/collect_s8plus_boot_r1.sh artifact-boot/
+          cp docs/ALICE_LONGPLUS_RESEARCH_R2.md artifact-boot/README.md
+          cp research/longplus-df777a05/manifest.json artifact-boot/donor-analysis-manifest.json
+          cp research/longplus-df777a05/protected-source.json artifact-boot/protected-source.json
+          sh -n scripts/collect_s8plus_boot_r1.sh
+          (cd artifact-boot && sha256sum boot.img kernel.config collect_s8plus_boot_r1.sh README.md donor-analysis-manifest.json protected-source.json build-provenance.txt > SHA256SUMS)
+          echo "R3 EROFS READLINK FIX ONLY: no camera AF/AE, modem, thermal or native display fix claimed. NOT physically boot tested; matching original boot backup and recovery required." > artifact-boot/README-TEST-ONLY.txt
+
+      - name: Upload REAL Samsung energy-aware boot.img test artifact
+        if: ${{ hashFiles('boot-input/ALICE_original_boot.img', 'boot-input/ALICE_original_boot.zip') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: ALICE-S8Plus-R3-EROFS-BOOT-${{ github.sha }}
+          path: artifact-boot/
+          if-no-files-found: error
+
 
       - name: Build Image and DTBs
         run: |
