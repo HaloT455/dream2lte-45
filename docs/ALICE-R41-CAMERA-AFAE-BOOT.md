@@ -1,0 +1,3 @@
+# R41 camera AF/AE candidate — boot invariant
+
+S8+ dream2lte Exynos8895. Keep the original user-tested bootold.img byte for byte, SHA-256 e4231a9e5e76a05477ef9b316a2d2086f366b2b81fb06bd6d97383dff477303f. No kernel rebuild, OC, thermal, graphics, SELinux, root, DT or ramdisk change. The candidate build runs in the private R41 CI repository; only Vendor-45 ARM32 libexynoscamera3.so partial metadata getter is experimentally changed. Source: HaloT455/Vendor-45- branch work/alice-r41-camera-afae. Boot output is named boot.img for testing but is not a new compilation. No device test or automatic flash.
