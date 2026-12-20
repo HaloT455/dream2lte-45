@@ -2069,6 +2069,8 @@ enum mem_boost {
 };
 static int mem_boost_mode = NO_BOOST;
 static unsigned long last_mode_change;
+/* Serialize the mode, deadline and per-zone RBIN gate, not wakeups. */
+static DEFINE_SPINLOCK(mem_boost_lock);
 static bool am_app_launch = false;
 
 #define MEM_BOOST_MAX_TIME (5 * HZ) /* 5 sec */
@@ -2080,57 +2082,97 @@ enum rbin_alloc_policy {
 };
 
 #ifdef CONFIG_RBIN
-static void set_rbin_alloc_policy(enum rbin_alloc_policy val)
+static void set_rbin_alloc_policy_locked(enum rbin_alloc_policy val)
 {
 	struct zone *zone;
 
-	if (val == RBIN_ALLOW)
-		wake_ion_rbin_heap_shrink();
-	for_each_populated_zone(zone) {
+	for_each_populated_zone(zone)
 		atomic_set(&zone->rbin_alloc, val);
-		if (val)
-			wakeup_kswapd(zone, 0, gfp_zone(GFP_KERNEL));
+}
+
+/*
+ * wakeup_kswapd() can re-enter need_memory_boosting() and timeout
+ * handling. Never call it (or ION wakeups) under mem_boost_lock.
+ * Notifications are advisory; the gate itself is serialized above.
+ */
+static void wake_rbin_alloc_policy(enum rbin_alloc_policy val)
+{
+	struct zone *zone;
+
+	if (val == RBIN_ALLOW) {
+		wake_ion_rbin_heap_shrink();
+		return;
 	}
+	for_each_populated_zone(zone)
+		wakeup_kswapd(zone, 0, gfp_zone(GFP_KERNEL));
 }
 #else
-static inline void set_rbin_alloc_policy(enum rbin_alloc_policy val) {}
+static inline void set_rbin_alloc_policy_locked(enum rbin_alloc_policy val) {}
+static inline void wake_rbin_alloc_policy(enum rbin_alloc_policy val) {}
 #endif
 
 void test_and_set_mem_boost_timeout(void)
 {
-	if ((mem_boost_mode != NO_BOOST) &&
+	unsigned long flags;
+	bool expired = false;
+
+	/* Reclaim hot path: lock only if expiry is plausible. */
+	if (READ_ONCE(mem_boost_mode) == NO_BOOST ||
+	    !time_after(jiffies, READ_ONCE(last_mode_change) + MEM_BOOST_MAX_TIME))
+		return;
+
+	spin_lock_irqsave(&mem_boost_lock, flags);
+	if (mem_boost_mode != NO_BOOST &&
 	    time_after(jiffies, last_mode_change + MEM_BOOST_MAX_TIME)) {
-		mem_boost_mode = NO_BOOST;
-		set_rbin_alloc_policy(RBIN_ALLOW);
+		WRITE_ONCE(mem_boost_mode, NO_BOOST);
+		set_rbin_alloc_policy_locked(RBIN_ALLOW);
+		expired = true;
 	}
+	spin_unlock_irqrestore(&mem_boost_lock, flags);
+
+	if (expired && READ_ONCE(mem_boost_mode) != BOOST_HIGH)
+		wake_rbin_alloc_policy(RBIN_ALLOW);
 }
 
 static ssize_t mem_boost_mode_show(struct kobject *kobj,
 				    struct kobj_attribute *attr, char *buf)
 {
 	test_and_set_mem_boost_timeout();
-	return sprintf(buf, "%d\n", mem_boost_mode);
+	return sprintf(buf, "%d\n", READ_ONCE(mem_boost_mode));
 }
 
 static ssize_t mem_boost_mode_store(struct kobject *kobj,
 				     struct kobj_attribute *attr,
 				     const char *buf, size_t count)
 {
-	int mode;
+	int mode, previous;
 	int err;
+	unsigned long flags;
 
 	err = kstrtoint(buf, 10, &mode);
 	if (err || mode > BOOST_HIGH || mode < NO_BOOST)
 		return -EINVAL;
 
-	mem_boost_mode = mode;
+	spin_lock_irqsave(&mem_boost_lock, flags);
+	previous = mem_boost_mode;
+	WRITE_ONCE(last_mode_change, jiffies);
+	WRITE_ONCE(mem_boost_mode, mode);
+	if (mode == BOOST_HIGH)
+		set_rbin_alloc_policy_locked(RBIN_DENY);
+	else if (previous == BOOST_HIGH)
+		/* Explicit cancellation must not strand the RBIN reserve. */
+		set_rbin_alloc_policy_locked(RBIN_ALLOW);
+	spin_unlock_irqrestore(&mem_boost_lock, flags);
+
 	trace_printk("memboost start\n");
-	last_mode_change = jiffies;
-	if (mem_boost_mode == BOOST_HIGH) {
+	if (mode == BOOST_HIGH && READ_ONCE(mem_boost_mode) == BOOST_HIGH) {
 #ifdef CONFIG_ION_RBIN_HEAP
 		wake_ion_rbin_heap_prereclaim();
 #endif
-		set_rbin_alloc_policy(RBIN_DENY);
+		wake_rbin_alloc_policy(RBIN_DENY);
+	} else if (previous == BOOST_HIGH && mode != BOOST_HIGH &&
+		   READ_ONCE(mem_boost_mode) != BOOST_HIGH) {
+		wake_rbin_alloc_policy(RBIN_ALLOW);
 	}
 
 	return count;
@@ -2489,7 +2531,7 @@ static inline bool need_memory_boosting(struct zone *zone)
 
 	test_and_set_mem_boost_timeout();
 
-	switch (mem_boost_mode) {
+	switch (READ_ONCE(mem_boost_mode)) {
 	case BOOST_HIGH:
 		ret = true;
 		break;

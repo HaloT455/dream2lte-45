@@ -1,0 +1,51 @@
+name: ALICE NextGen NG03 RBIN research gate
+on:
+  push:
+    branches: [work/alice-aware-nextgen-ng03-rbin]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - name: Keep NG02 and hardware source immutable
+        run: |
+          set -euo pipefail
+          base=e13e9a6ffa78fda8f7c0320e9e8efe2b31339042
+          git merge-base --is-ancestor "$base" HEAD
+          diff -u <(printf '%s\n' .github/workflows/alice-nextgen-ng03-rbin.yml mm/vmscan.c scripts/test_nextgen_rbin.py | sort) <(git diff --name-only "$base" HEAD | sort)
+          git diff --check "$base" HEAD
+      - name: Executable RBIN transitions and existing Aware regressions
+        run: |
+          set -euo pipefail
+          python3 scripts/test_nextgen_rbin.py
+          python3 scripts/test_energy_aware_worker.py
+          python3 scripts/test_mglru_reclaim_stability.py
+          python3 scripts/test_mglru_accounting_audit.py
+      - name: Prepare cross compiler
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y bc bison flex build-essential libssl-dev libelf-dev python3 wget tar xz-utils
+          sudo ln -sf /usr/bin/python3 /usr/bin/python
+          mkdir -p "$HOME/tools"
+          wget -q --show-progress -O "$HOME/tools/gcc.tar.xz" https://developer.arm.com/-/media/Files/downloads/gnu/14.2.rel1/binrel/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu.tar.xz
+          tar -xJf "$HOME/tools/gcc.tar.xz" -C "$HOME/tools"
+          echo "ARCH=arm64" >> "$GITHUB_ENV"
+          echo "CROSS_COMPILE=$HOME/tools/arm-gnu-toolchain-14.2.rel1-x86_64-aarch64-none-linux-gnu/bin/aarch64-none-linux-gnu-" >> "$GITHUB_ENV"
+      - name: Compile actual RBIN reclaim paths with baseline configuration
+        run: |
+          set -euo pipefail
+          make O=out-ng03 exynos8895-dream2lte_defconfig
+          scripts/config --file out-ng03/.config --disable LRU_GEN --disable LRU_GEN_ENABLED
+          make O=out-ng03 olddefconfig
+          grep -Fxq 'CONFIG_RBIN=y' out-ng03/.config
+          grep -Fxq 'CONFIG_ION_RBIN_HEAP=y' out-ng03/.config
+          grep -Fxq '# CONFIG_LRU_GEN is not set' out-ng03/.config
+          make O=out-ng03 -j4 mm/vmscan.o mm/page_alloc.o
+          echo 'Research-only source/compile test. No boot/vendor publication.'
