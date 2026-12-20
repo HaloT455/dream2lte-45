@@ -19,6 +19,7 @@
 #include <mali_midg_regmap.h>
 #include <mali_kbase_sync.h>
 
+#include <linux/math64.h>
 #include <linux/pm_qos.h>
 #include <linux/sched.h>
 
@@ -532,109 +533,80 @@ void gpu_pm_metrics_term(void *dev)
 }
 #endif
 
-/* caller needs to hold kbdev->pm.backend.metrics.lock before calling this function */
+/* Collect and consume one coherent metrics sample under metrics.lock. */
 #ifdef CONFIG_MALI_DVFS
 int gpu_pm_get_dvfs_utilisation(struct kbase_device *kbdev, int *util_gl_share, int util_cl_share[2])
 {
 	unsigned long flags;
-	int utilisation = 0;
+	struct kbasep_pm_metrics values;
+	u64 total;
+	int utilisation;
 #if !defined(CONFIG_MALI_SEC_CL_BOOST)
-	int busy;
+	u64 busy;
 #else
-	int compute_time = 0, vertex_time = 0, fragment_time = 0, total_time = 0, compute_time_rate = 0;
+	u32 compute_time, vertex_time, fragment_time;
+	u64 total_time;
 #endif
-
-	ktime_t now = ktime_get();
-	ktime_t diff;
+	ktime_t now, diff;
 
 	KBASE_DEBUG_ASSERT(kbdev != NULL);
 	spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
+	/* Job completion can advance time_period_start before we get the lock. */
+	now = ktime_get();
 	diff = ktime_sub(now, kbdev->pm.backend.metrics.time_period_start);
+	if (ktime_to_ns(diff) >= 0) {
+		u32 ns_time = (u32)(ktime_to_ns(diff) >> KBASE_PM_TIME_SHIFT);
 
-	if (kbdev->pm.backend.metrics.gpu_active) {
-		u32 ns_time = (u32) (ktime_to_ns(diff) >> KBASE_PM_TIME_SHIFT);
-		kbdev->pm.backend.metrics.values.time_busy += ns_time;
-		kbdev->pm.backend.metrics.values.busy_cl[0] += ns_time * kbdev->pm.backend.metrics.active_cl_ctx[0];
-		kbdev->pm.backend.metrics.values.busy_cl[1] += ns_time * kbdev->pm.backend.metrics.active_cl_ctx[1];
+		if (kbdev->pm.backend.metrics.gpu_active) {
+			kbdev->pm.backend.metrics.values.time_busy += ns_time;
+			kbdev->pm.backend.metrics.values.busy_cl[0] += ns_time *
+				kbdev->pm.backend.metrics.active_cl_ctx[0];
+			kbdev->pm.backend.metrics.values.busy_cl[1] += ns_time *
+				kbdev->pm.backend.metrics.active_cl_ctx[1];
+		} else {
+			kbdev->pm.backend.metrics.values.time_idle += ns_time;
+		}
 		kbdev->pm.backend.metrics.time_period_start = now;
-	} else {
-		kbdev->pm.backend.metrics.values.time_idle += (u32) (ktime_to_ns(diff) >> KBASE_PM_TIME_SHIFT);
-		kbdev->pm.backend.metrics.time_period_start = now;
-	}
-	spin_unlock_irqrestore(&kbdev->pm.backend.metrics.lock, flags);
-	if (kbdev->pm.backend.metrics.values.time_idle + kbdev->pm.backend.metrics.values.time_busy == 0) {
-		/* No data - so we return NOP */
-		utilisation = -1;
-#if !defined(CONFIG_MALI_SEC_CL_BOOST)
-		if (util_gl_share)
-			*util_gl_share = -1;
-		if (util_cl_share) {
-			util_cl_share[0] = -1;
-			util_cl_share[1] = -1;
-		}
-#endif
-		goto out;
 	}
 
-	utilisation = (100 * kbdev->pm.backend.metrics.values.time_busy) /
-			(kbdev->pm.backend.metrics.values.time_idle +
-			 kbdev->pm.backend.metrics.values.time_busy);
-
-#if !defined(CONFIG_MALI_SEC_CL_BOOST)
-	busy = kbdev->pm.backend.metrics.values.busy_gl +
-		kbdev->pm.backend.metrics.values.busy_cl[0] +
-		kbdev->pm.backend.metrics.values.busy_cl[1];
-
-	if (busy != 0) {
-		if (util_gl_share)
-			*util_gl_share =
-				(100 * kbdev->pm.backend.metrics.values.busy_gl) / busy;
-		if (util_cl_share) {
-			util_cl_share[0] =
-				(100 * kbdev->pm.backend.metrics.values.busy_cl[0]) / busy;
-			util_cl_share[1] =
-				(100 * kbdev->pm.backend.metrics.values.busy_cl[1]) / busy;
-		}
-	} else {
-		if (util_gl_share)
-			*util_gl_share = -1;
-		if (util_cl_share) {
-			util_cl_share[0] = -1;
-			util_cl_share[1] = -1;
-		}
-	}
-#endif
-
-#ifdef CONFIG_MALI_SEC_CL_BOOST
-	compute_time = atomic_read(&kbdev->pm.backend.metrics.time_compute_jobs);
-	vertex_time = atomic_read(&kbdev->pm.backend.metrics.time_vertex_jobs);
-	fragment_time = atomic_read(&kbdev->pm.backend.metrics.time_fragment_jobs);
-	total_time = compute_time + vertex_time + fragment_time;
-
-	if (compute_time > 0 && total_time > 0) {
-		compute_time_rate = (100 * compute_time) / total_time;
-		if (compute_time_rate == 100)
-			kbdev->pm.backend.metrics.is_full_compute_util = true;
-		else
-			kbdev->pm.backend.metrics.is_full_compute_util = false;
-	} else
-		kbdev->pm.backend.metrics.is_full_compute_util = false;
-#endif
- out:
-
-	spin_lock_irqsave(&kbdev->pm.backend.metrics.lock, flags);
+	/* A job accounted after unlock belongs to the next sample, not this one. */
+	values = kbdev->pm.backend.metrics.values;
 	kbdev->pm.backend.metrics.values.time_idle = 0;
 	kbdev->pm.backend.metrics.values.time_busy = 0;
 #ifdef CONFIG_MALI_SEC_CL_BOOST
-	atomic_set(&kbdev->pm.backend.metrics.time_compute_jobs, 0);
-	atomic_set(&kbdev->pm.backend.metrics.time_vertex_jobs, 0);
-	atomic_set(&kbdev->pm.backend.metrics.time_fragment_jobs, 0);
+	/* Atomic exchange avoids losing a concurrent job between read and reset. */
+	compute_time = atomic_xchg(&kbdev->pm.backend.metrics.time_compute_jobs, 0);
+	vertex_time = atomic_xchg(&kbdev->pm.backend.metrics.time_vertex_jobs, 0);
+	fragment_time = atomic_xchg(&kbdev->pm.backend.metrics.time_fragment_jobs, 0);
 #else
 	kbdev->pm.backend.metrics.values.busy_cl[0] = 0;
 	kbdev->pm.backend.metrics.values.busy_cl[1] = 0;
 	kbdev->pm.backend.metrics.values.busy_gl = 0;
 #endif
 	spin_unlock_irqrestore(&kbdev->pm.backend.metrics.lock, flags);
+
+	/* Widen before both addition and multiplication: u32 * 100 can wrap
+	 * after a long sampling delay even when each counter is still valid.
+	 */
+	total = (u64)values.time_idle + values.time_busy;
+	utilisation = total ? (int)div64_u64(100ULL * values.time_busy, total) : -1;
+#if !defined(CONFIG_MALI_SEC_CL_BOOST)
+	busy = (u64)values.busy_gl + values.busy_cl[0] + values.busy_cl[1];
+	if (util_gl_share)
+		*util_gl_share = (total && busy) ?
+			(int)div64_u64(100ULL * values.busy_gl, busy) : -1;
+	if (util_cl_share) {
+		util_cl_share[0] = (total && busy) ?
+			(int)div64_u64(100ULL * values.busy_cl[0], busy) : -1;
+		util_cl_share[1] = (total && busy) ?
+			(int)div64_u64(100ULL * values.busy_cl[1], busy) : -1;
+	}
+#else
+	total_time = (u64)compute_time + vertex_time + fragment_time;
+	if (total)
+		kbdev->pm.backend.metrics.is_full_compute_util =
+			compute_time && total_time == compute_time;
+#endif
 	return utilisation;
 }
 #endif /* CONFIG_MALI_DVFS */
