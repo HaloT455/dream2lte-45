@@ -231,9 +231,14 @@ unsigned int idle_ratio(const struct ego_idle_history *idle)
         event(1_000_000_000, -1)
         self.assertEqual(ratio(), 0)
         self.assertLessEqual(idle.pwroff_sum, 32_000_000)
-        snapshot = bytes(idle)
+        # A clock discontinuity begins a new epoch, without carrying old
+        # deep-idle residency over or losing the incoming state transition.
         event(900_000_000, 0)
-        self.assertEqual(bytes(idle), snapshot)  # backwards clock ignored
+        self.assertEqual((idle.last_update, idle.state), (900_000_000, 0))
+        self.assertEqual((idle.clkoff_sum, idle.pwroff_sum), (0, 0))
+        self.assertEqual(ratio(), 1024)
+        event(901_000_000, 1)
+        self.assertEqual((idle.clkoff_sum, idle.pwroff_sum), (1_000_000, 0))
 
     def test_equal_energy_prefers_lowest_frequency(self):
         rows = [(100, 100, 100, 0), (200, 200, 200, 0)]

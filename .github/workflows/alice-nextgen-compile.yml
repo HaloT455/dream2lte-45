@@ -8,6 +8,7 @@ on:
       - 'kernel/sched/energy_aware_*.h'
       - 'scripts/test_nextgen_idle.c'
       - 'scripts/test_energy_aware_worker.py'
+      - 'scripts/test_alice_energy_step_dts.py'
   workflow_dispatch:
 
 permissions:
