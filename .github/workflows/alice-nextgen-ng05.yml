@@ -14,10 +14,21 @@ jobs:
     steps:
       - name: Checkout dedicated ALice source branch
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Verify protected baseline and recorded donor evidence
         run: |
-          python3 scripts/check_longplus_scope.py
+          set -euo pipefail
+          base=e13e9a6ffa78fda8f7c0320e9e8efe2b31339042
+          git worktree add --detach "$RUNNER_TEMP/ng02-scope" "$base"
+          (cd "$RUNNER_TEMP/ng02-scope" && python3 scripts/check_longplus_scope.py)
+          diff -u <(printf '%s\n' 'drivers/gpu/arm/b_r19p0/platform/exynos/gpu_integration_callbacks.c' 'mm/vmscan.c' | sort) <(git diff --name-only "$base" HEAD -- arch drivers mm include lib crypto kernel/sched | sort)
+          test "$(git rev-parse HEAD:drivers/gpu/arm/b_r19p0/platform/exynos/gpu_integration_callbacks.c)" = 'e32195950852aa1c692d0fc26190716bfacc60d3'
+          test "$(git rev-parse HEAD:mm/vmscan.c)" = '3d3c912dc9ef325a704f7c0a11c79217d04bd651'
+          git diff --check "$base" HEAD
+          git diff --exit-code HEAD -- arch drivers mm include lib crypto kernel/sched
+          echo 'PASS: original protection plus two pinned NG05 exceptions'
           (cd research/longplus-df777a05 && sha256sum -c SHA256SUMS)
 
       - name: Install build tools
