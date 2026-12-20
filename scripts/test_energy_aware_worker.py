@@ -183,6 +183,28 @@ int main(void) {
     qos_min = 300; qos_max = 200; request(300); drain(); assert(last_applied == 200);
     policy.cur = 100; request(300); drain(); assert(last_applied == 200);
 
+    /* Peer timestamps can legitimately lead the current callback by a
+     * bounded amount, but a large discontinuity cannot retain high demand.
+     */
+    reset(); mask = 3;
+    eagov_cpus[1] = (struct eagov_cpu){
+        .time = 30000000ULL, .util = 120, .valid = true
+    };
+    request_at(40, 10000000ULL); drain();
+    assert(state.last_peak == 120 && eagov_cpus[1].valid);
+    eagov_cpus[1].time = 40000000ULL;
+    request_at(40, 10000001ULL); drain();
+    assert(state.last_peak == 40 && !eagov_cpus[1].valid);
+    request_at(40, 40000000ULL); drain();
+    assert(state.last_peak == 40 && last_applied == 100);
+    eagov_cpus[1] = (struct eagov_cpu){
+        .time = 40000000ULL, .util = 120, .valid = true
+    };
+    request_at(40, 60000000ULL); drain();
+    assert(state.last_peak == 120 && eagov_cpus[1].valid);
+    request_at(40, 60000001ULL); drain();
+    assert(state.last_peak == 40 && !eagov_cpus[1].valid);
+
     /* One unavailable QoS endpoint must not suppress the other. */
     reset(); qos_min = -1; qos_max = 200;
     request(300); drain(); assert(last_applied == 200);

@@ -30,28 +30,50 @@ static inline void ego_idle_update(struct ego_idle_history *idle,
 {
 	unsigned int i;
 
-	if (!idle->initialized) {
-		idle->period_start = now - now % EGO_IDLE_PERIOD_NS;
-		idle->last_update = now;
-		idle->state = next_state;
-		idle->initialized = 1;
-		return;
-	}
-	if (now < idle->last_update)
-		return;
-
-	/* No events for a full history: only the current state can remain. */
-	if (now - idle->last_update >=
-	    EGO_IDLE_PERIOD_NS * EGO_IDLE_PERIOD_COUNT) {
+	/* A discontinuous clock invalidates the old residency window.
+	 * Do not lose the incoming transition or charge time across epochs.
+	 */
+	if (!idle->initialized || now < idle->last_update) {
 		for (i = 0; i < EGO_IDLE_PERIOD_COUNT; i++) {
 			idle->clkoff[i] = 0;
 			idle->pwroff[i] = 0;
 		}
 		idle->clkoff_sum = idle->pwroff_sum = 0;
 		idle->index = 0;
-		idle->period_start = now - now % EGO_IDLE_PERIOD_NS -
-			(EGO_IDLE_PERIOD_COUNT - 1) * EGO_IDLE_PERIOD_NS;
-		idle->last_update = idle->period_start;
+		idle->period_start = now - now % EGO_IDLE_PERIOD_NS;
+		idle->last_update = now;
+		idle->state = next_state;
+		idle->initialized = 1;
+		return;
+	}
+
+	/* Reconstruct the entire ring directly after a full idle-history gap.
+	 * Seven complete periods precede the current partial period.
+	 * The old state applies until now, the new state starts at now.
+	 */
+	if (now - idle->last_update >=
+	    EGO_IDLE_PERIOD_NS * EGO_IDLE_PERIOD_COUNT) {
+		unsigned long long partial = now % EGO_IDLE_PERIOD_NS;
+		unsigned long long total = (EGO_IDLE_PERIOD_COUNT - 1) *
+			EGO_IDLE_PERIOD_NS + partial;
+		unsigned long long clkoff = idle->state == EGO_IDLE_CLKOFF ?
+			EGO_IDLE_PERIOD_NS : 0;
+		unsigned long long pwroff = idle->state == EGO_IDLE_PWROFF ?
+			EGO_IDLE_PERIOD_NS : 0;
+
+		for (i = 0; i < EGO_IDLE_PERIOD_COUNT - 1; i++) {
+			idle->clkoff[i] = clkoff;
+			idle->pwroff[i] = pwroff;
+		}
+		idle->index = EGO_IDLE_PERIOD_COUNT - 1;
+		idle->clkoff[idle->index] = clkoff ? partial : 0;
+		idle->pwroff[idle->index] = pwroff ? partial : 0;
+		idle->clkoff_sum = clkoff ? total : 0;
+		idle->pwroff_sum = pwroff ? total : 0;
+		idle->period_start = now - partial;
+		idle->last_update = now;
+		idle->state = next_state;
+		return;
 	}
 
 	while (idle->last_update < now) {

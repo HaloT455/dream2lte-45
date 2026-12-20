@@ -1,8 +1,13 @@
-name: ALICE NextGen NG01 kernel compile
+name: ALICE NextGen kernel compile
 on:
   push:
     branches: [work/alice-aware-nextgen]
-    paths: ['.github/workflows/alice-nextgen-compile.yml']
+    paths:
+      - '.github/workflows/alice-nextgen-compile.yml'
+      - 'kernel/sched/cpufreq_energy_aware.c'
+      - 'kernel/sched/energy_aware_*.h'
+      - 'scripts/test_nextgen_idle.c'
+      - 'scripts/test_energy_aware_worker.py'
   workflow_dispatch:
 
 permissions:
@@ -157,11 +162,17 @@ jobs:
           cp out-ea/arch/arm64/boot/dtb.img artifact/dtb.img
           cp out-ea/.config artifact/energy-aware.config
           cp out-ea/System.map artifact/System.map
-          cp out-ea/vmlinux artifact/vmlinux
           printf '%s\n' "$GITHUB_SHA" > artifact/SOURCE_COMMIT
-          (cd artifact && sha256sum Image-energy-aware dtb.img energy-aware.config System.map vmlinux SOURCE_COMMIT > SHA256SUMS)
+          (cd artifact && sha256sum Image-energy-aware dtb.img energy-aware.config System.map SOURCE_COMMIT > SHA256SUMS)
 
       - name: Compile idle regression
         run: cc -std=c99 -Wall -Wextra -Werror scripts/test_nextgen_idle.c -o /tmp/nextgen-idle && /tmp/nextgen-idle
+      - name: Retain compiled kernel and provenance (not flash-ready)
+        uses: actions/upload-artifact@v4
+        with:
+          name: nextgen-kernel-${{ github.sha }}
+          path: artifact/
+          if-no-files-found: error
+          retention-days: 14
       - name: Report scope
-        run: echo 'Compile-only baseline; no boot repack or flash-ready image.'
+        run: echo 'Compiled kernel Image and DTB only; no boot repack or flash-ready image.'

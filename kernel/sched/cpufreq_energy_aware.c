@@ -515,10 +515,18 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 
 		struct ego_cpu_work *input = &cpus[work.nr_cpus++];
 
-		input->util = !sample->valid ||
-			(s64)(time - sample->time) > window ? 0 : sample->util;
+		/*
+		 * Peer callbacks capture their timestamp before taking ea->lock.
+		 * Allow bounded skew in either direction, but never retain a
+		 * far-future sample after a clock discontinuity.
+		 */
+		s64 age = (s64)(time - sample->time);
+		bool fresh = sample->valid && age >= -window && age <= window;
+
+		input->util = fresh ? sample->util : 0;
 		raw_peak = max(raw_peak, input->util);
-		if (!sample->valid || (s64)(time - sample->time) > window) {
+		if (!fresh) {
+			sample->valid = false;
 			sample->iowait.boost = 0;
 			sample->iowait.pending = false;
 		} else {
