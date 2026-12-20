@@ -28,6 +28,13 @@ PREAMBLE = r'''
 #include "energy_aware_iowait.h"
 typedef uint64_t u64;
 typedef int64_t s64;
+#include "alice_nexus_budget.h"
+struct hrtimer { u64 deadline; };
+enum hrtimer_restart { HRTIMER_NORESTART };
+#define HRTIMER_MODE_ABS 0
+#define ns_to_ktime(ns) (ns)
+static void hrtimer_start(struct hrtimer *t, u64 d, int mode) { t->deadline = d; }
+
 #define NR_CPUS 2
 #define CPUFREQ_RELATION_L 0
 #define SCHED_CPUFREQ_DL 1
@@ -56,7 +63,9 @@ struct eagov_policy {
     struct kthread_worker worker;
     unsigned int target_state, applied_state, org_freq, eng_freq;
     unsigned int nr_native_states, last_peak, last_low, last_high;
-    u64 last_scan, last_freq_update, oc_demand_since, oc_until, oc_cooldown_until;
+    u64 last_scan, last_freq_update;
+    struct nexus_budget oc_budget;
+    struct hrtimer oc_timer;
     u64 oc_entries;
     unsigned int max_applied_khz;
     bool oc_active;
@@ -77,6 +86,7 @@ static struct eagov_energy_state states[] = {
 static bool irq_pending, work_pending, fail_driver, clamp_driver, stop_in_driver;
 static unsigned int irq_calls, driver_calls, last_applied, inject_count;
 static u64 now;
+static u64 ktime_get_ns(void) { return now; }
 static void request(unsigned int util);
 #define raw_spin_lock_irqsave(lock, flags) do { (flags) = 0; assert(!*(lock)); *(lock) = 1; } while (0)
 #define raw_spin_unlock_irqrestore(lock, flags) do { (void)(flags); assert(*(lock)); *(lock) = 0; } while (0)
@@ -118,6 +128,8 @@ static void reset(void) {
     irq_pending = work_pending = fail_driver = clamp_driver = stop_in_driver = false;
     irq_calls = driver_calls = last_applied = inject_count = 0;
     now = 1;
+    nexus_budget_reset(&state.oc_budget, now);
+    state.oc_budget.credit = NEXUS_MAX_NS; /* rested device */
 }
 static void request(unsigned int util) {
     unsigned long flags;
@@ -229,26 +241,40 @@ int main(void) {
     assert(eagov_should_scan(&state, now, 100, 0));
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
     request(200); drain(); assert(last_applied == 200 && !state.oc_active);
-    now += EAGOV_OC_DEMAND_NS; request(200); drain();
+    now += NEXUS_DEMAND_NS; request(200); drain();
     assert(state.oc_active && last_applied == 300);
     now += 2000000; request(120); drain();
     assert(!state.oc_active && last_applied == 200);
     now += 2000000; request(300); drain(); assert(!state.oc_active);
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
-    request(200); drain(); now += EAGOV_OC_DEMAND_NS; request(200); drain();
+    request(200); drain(); now += NEXUS_DEMAND_NS; request(200); drain();
     assert(state.oc_active);
     qos_max = 200; now += 2000000; request(300); drain();
     assert(!state.oc_active && last_applied == 200);
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
-    request(200); drain(); now += EAGOV_OC_DEMAND_NS; request(200); drain();
+    request(200); drain(); now += NEXUS_DEMAND_NS; request(200); drain();
     assert(state.oc_active);
-    for (int i = 0; i < 9; i++) { now += 10000000; request(200); drain(); }
-    assert(!state.oc_active && last_applied == 200);
+    /* Timer must revoke even if there is no next scheduler callback. */
+    now = state.oc_timer.deadline;
+    assert(eagov_oc_timer(&state.oc_timer) == HRTIMER_NORESTART);
+    drain(); assert(!state.oc_active && last_applied == 200);
+
+    /* A delayed worker cannot apply an expired previously queued grant. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    request(200); drain(); request_at(200, now + NEXUS_DEMAND_NS);
+    assert(state.oc_active && irq_pending);
+    now = state.oc_timer.deadline;
+    drain(); assert(!state.oc_active && last_applied == 200);
+
+    /* Worker also revalidates a QoS reduction while IRQ work is queued. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    request(200); drain(); request_at(200, now + NEXUS_DEMAND_NS);
+    qos_max = 200; drain(); assert(!state.oc_active && last_applied == 200);
 
     /* The real selector can enter OC on a short, single-core 85% burst. */
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
     request(170); drain(); assert(!state.oc_active && last_applied == 200);
-    request_at(170, now + EAGOV_OC_DEMAND_NS); drain();
+    request_at(170, now + NEXUS_DEMAND_NS); drain();
     assert(state.oc_active && last_applied == 300 && state.oc_entries == 1);
     assert(state.max_applied_khz == 300);
     qos_max = 200; request_at(170, now + 1000000ULL); drain();
@@ -308,13 +334,13 @@ int main(void) {
     eagov_iowait_update(&io, 100, true, 200, TICK_NSEC);
     eagov_iowait_expire(&io, 99, TICK_NSEC);
     assert(io.boost == 0 && !io.pending); /* shared-scan clock rollback */
-    puts("PASS: EGO worker, responsive OC, I/O wakeups, down pacing and QoS cuts");
+    puts("PASS: NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_work", "eagov_irq_work")
+names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
 code = PREAMBLE + defines + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
@@ -327,4 +353,3 @@ with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
         "-iquote" + str(ROOT / "kernel/sched"), str(test), "-o", str(binary)
     ], check=True)
     subprocess.run([str(binary)], check=True, cwd=tmp)
-

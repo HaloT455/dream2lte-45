@@ -1,0 +1,71 @@
+/* SPDX-License-Identifier: GPL-2.0 */
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+typedef uint64_t u64;
+#include "../kernel/sched/alice_nexus_budget.h"
+
+static bool step(struct nexus_budget *b, u64 ms, bool eligible,
+		 bool fresh, unsigned int peak)
+{
+	return nexus_budget_step(b, ms * NEXUS_MS, eligible, fresh, peak, 100);
+}
+
+int main(void)
+{
+	struct nexus_budget b = {0};
+	u64 ms, total = 0, grant;
+	unsigned int entries = 0;
+
+	nexus_budget_reset(&b, NEXUS_MS);
+	assert(!step(&b, 2, true, true, 100));
+	assert(!step(&b, 4, true, true, 100)); /* no credit yet */
+	assert(!b.active);
+	assert(!step(&b, 181, true, false, 100)); /* idle fills; stale cannot arm */
+	assert(b.credit >= NEXUS_MAX_NS - 3);
+	assert(!step(&b, 182, true, true, 80));
+	assert(step(&b, 184, true, true, 80));
+	assert(b.deadline == 196 * NEXUS_MS);
+	assert(b.credit == 48 * NEXUS_MS);
+	assert(!step(&b, 185, true, true, 60)); /* early exit; no refund */
+	assert(!b.active && b.credit == 48 * NEXUS_MS);
+	assert(!step(&b, 186, false, true, 100)); /* QoS denied: discard credit */
+	assert(!b.credit && !b.active && !b.demanding);
+	assert(!step(&b, 187, true, true, 100));
+	assert(!step(&b, 189, true, true, 100));
+	assert(!step(&b, 380, true, false, 100));
+	assert(!step(&b, 381, true, true, 100));
+	assert(step(&b, 383, true, true, 100));
+	assert(b.deadline == 443 * NEXUS_MS && !b.credit);
+	assert(!nexus_budget_expire(&b, 442 * NEXUS_MS));
+	assert(nexus_budget_expire(&b, 443 * NEXUS_MS));
+	assert(!b.active);
+	assert(!step(&b, 400, true, true, 100)); /* monotonic regression */
+	assert(!b.credit && !b.active && !b.demanding);
+
+	/* Continuous 1ms callbacks for 10 seconds. Grant duty ratio is bounded
+	 * by 1/3 off-time recharge, starting with a zero budget. */
+	nexus_budget_reset(&b, 0);
+	for (ms = 1; ms <= 10000; ms++) {
+		if (step(&b, ms, true, true, 100)) {
+			grant = b.deadline - ms * NEXUS_MS;
+			assert(grant >= NEXUS_MIN_NS && grant <= NEXUS_MAX_NS);
+			total += grant;
+			entries++;
+		}
+		assert(b.credit <= NEXUS_MAX_NS);
+	}
+	assert(entries > 10);
+	assert(total <= 2500 * NEXUS_MS + NEXUS_MAX_NS);
+
+	/* No auto permission from idle or disabled mode. */
+	nexus_budget_reset(&b, 0);
+	for (ms = 1; ms < 500; ms++)
+		assert(!step(&b, ms, true, true, 79));
+	assert(!b.active && !b.demanding);
+	assert(!step(&b, 501, false, true, 100) && !b.credit);
+	printf("PASS: NEXUS budget, deadline, reset, duty ceiling; %u grants / %llu ms reserved\n",
+	       entries, (unsigned long long)(total / NEXUS_MS));
+	return 0;
+}

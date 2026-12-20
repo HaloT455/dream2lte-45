@@ -1,5 +1,5 @@
 /*
- * ALice EGO Energy Aware governor for Exynos8895.
+ * ALICE NEXUS governor: EGO search with adaptive OC residency budget.
  *
  * Copyright (C) 2016, Intel Corporation
  * Original scheduler/CPUFreq interface: Rafael J. Wysocki
@@ -7,7 +7,7 @@
  * A53 EGO search/idle-time mechanism backported for ALice / Exynos8895.
  * Licensed under the GNU General Public License version 2.
  */
-#define pr_fmt(fmt) "energy_aware: " fmt
+#define pr_fmt(fmt) "alice_nexus: " fmt
 
 #include <linux/cpufreq.h>
 #include <linux/cpuidle.h>
@@ -22,12 +22,15 @@
 #include <linux/sched_energy.h>
 #include <linux/slab.h>
 #include <linux/moduleparam.h>
+#include <linux/hrtimer.h>
+#include <linux/timekeeping.h>
 
 #include "sched.h"
 #include "energy_aware_model.h"
 #include "energy_aware_oc.h"
 #include "energy_aware_idle.h"
 #include "energy_aware_iowait.h"
+#include "alice_nexus_budget.h"
 
 unsigned long boosted_cpu_util(int cpu);
 
@@ -42,9 +45,6 @@ MODULE_PARM_DESC(allow_oc, "Allow estimated overclock OPPs in EGO selection");
 #define EAGOV_MARGIN 12U
 #define EAGOV_DOWN_NS 8000000ULL
 #define EAGOV_OC_MARGIN 35U
-#define EAGOV_OC_DEMAND_NS 2000000ULL
-#define EAGOV_OC_BURST_NS 60000000ULL
-#define EAGOV_OC_COOLDOWN_NS 180000000ULL
 
 struct eagov_policy {
 	struct cpufreq_policy *policy;
@@ -65,7 +65,8 @@ struct eagov_policy {
 	unsigned int applied_state;
 	u64 last_scan;
 	u64 last_freq_update;
-	u64 oc_demand_since, oc_until, oc_cooldown_until;
+	struct nexus_budget oc_budget;
+	struct hrtimer oc_timer;
 	u64 oc_entries;
 	bool oc_active;
 	unsigned int last_peak, last_low, last_high;
@@ -186,45 +187,77 @@ static unsigned int eagov_limit_oc(struct eagov_policy *ea, unsigned int high)
 	return high;
 }
 
-/* Called under ea->lock. Hysteresis and a cooldown bound automatic OC. */
+/* Called under ea->lock. Monotonic budget is independent of scheduler clock. */
 static void eagov_update_auto_oc(struct eagov_policy *ea, u64 time,
 				 unsigned int peak, unsigned int high)
 {
 	const struct eagov_energy_state *native;
-	bool eligible;
+	u64 now = ktime_get_ns();
+	bool fresh, eligible;
 
 	if (!ea->nr_native_states || ea->nr_native_states >= ea->model.nr_states)
 		return;
 	native = &ea->model.states[ea->nr_native_states - 1];
-	/* Discontinuous samples cannot establish sustained demand. */
-	if (ea->last_scan && ((s64)(time - ea->last_scan) < 0 ||
-	    time - ea->last_scan > 30000000ULL)) {
-		ea->oc_demand_since = 0;
-		if (ea->oc_active)
-			ea->oc_cooldown_until = time + EAGOV_OC_COOLDOWN_NS;
-		ea->oc_active = false;
-	}
+	fresh = !ea->last_scan || ((s64)(time - ea->last_scan) >= 0 &&
+		time - ea->last_scan <= 30000000ULL);
 	eligible = READ_ONCE(eagov_auto_oc) && high > native->frequency;
-	if (ea->oc_active && (!eligible || time >= ea->oc_until ||
-	    peak * 100U < native->capacity * 70U)) {
-		ea->oc_active = false;
-		ea->oc_demand_since = 0;
-		ea->oc_cooldown_until = time + EAGOV_OC_COOLDOWN_NS;
-	}
-	if (ea->oc_active)
-		return;
-	if (!eligible || time < ea->oc_cooldown_until ||
-	    peak * 100U < native->capacity * 80U) {
-		ea->oc_demand_since = 0;
-		return;
-	}
-	if (!ea->oc_demand_since)
-		ea->oc_demand_since = time;
-	else if (time - ea->oc_demand_since >= EAGOV_OC_DEMAND_NS) {
-		ea->oc_active = true;
-		ea->oc_until = time + EAGOV_OC_BURST_NS;
+	if (nexus_budget_step(&ea->oc_budget, now, eligible, fresh, peak,
+			      native->capacity)) {
 		ea->oc_entries++;
+		hrtimer_start(&ea->oc_timer, ns_to_ktime(ea->oc_budget.deadline),
+			      HRTIMER_MODE_ABS);
 	}
+	ea->oc_active = ea->oc_budget.active;
+}
+
+/*
+ * Revalidate queued targets against current QoS and the monotonic lease.
+ * A stale OC target must not survive to the slow driver worker. Never
+ * invent an OPP; a policy minimum imposed externally remains authoritative.
+ * Called under ea->lock, from worker and timer.
+ */
+static void eagov_revalidate_target(struct eagov_policy *ea, u64 now)
+{
+	unsigned int low, high, state = ea->target_state;
+
+	eagov_qos_range(ea, &low, &high);
+	if (!READ_ONCE(eagov_auto_oc) ||
+	    high <= ea->model.states[ea->nr_native_states - 1].frequency)
+		nexus_budget_reset(&ea->oc_budget, now);
+	else
+		nexus_budget_expire(&ea->oc_budget, now);
+	ea->oc_active = ea->oc_budget.active;
+	high = eagov_limit_oc(ea, high);
+	if (state == EAGOV_NO_STATE)
+		return;
+	while (state && ea->model.states[state].frequency > high)
+		state--;
+	if (ea->model.states[state].frequency > high)
+		return; /* No modeled OPP: the driver/policy owns this conflict. */
+	if (state != ea->target_state) {
+		ea->target_state = state;
+		ea->eng_freq = ea->model.states[state].frequency;
+		ea->target_energy = 0; /* no energy prediction for emergency clamp */
+	}
+}
+
+static enum hrtimer_restart eagov_oc_timer(struct hrtimer *timer)
+{
+	struct eagov_policy *ea = container_of(timer, struct eagov_policy,
+					       oc_timer);
+	unsigned long flags;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	if (ea->enabled) {
+		eagov_revalidate_target(ea, ktime_get_ns());
+		if (!ea->queued && ea->target_state != EAGOV_NO_STATE &&
+		    ea->target_state != ea->applied_state) {
+			ea->queued = true;
+			irq_work_queue(&ea->irq_work);
+		}
+	}
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	return HRTIMER_NORESTART;
 }
 
 /* ACME registers the real CAL/ASV voltage for each supported OPP. */
@@ -647,6 +680,8 @@ static void eagov_work(struct kthread_work *work)
 	mutex_lock(&ea->work_lock);
 	for (attempt = 0; attempt < 2; attempt++) {
 		raw_spin_lock_irqsave(&ea->lock, flags);
+		if (ea->enabled)
+			eagov_revalidate_target(ea, ktime_get_ns());
 		state = ea->target_state;
 		if (!ea->enabled || state == EAGOV_NO_STATE) {
 			ea->queued = false;
@@ -670,6 +705,8 @@ static void eagov_work(struct kthread_work *work)
 			ea->power_delta = previous == EAGOV_NO_STATE ? 0 :
 				(s64)eagov_busy_power(ea, state) -
 				(s64)eagov_busy_power(ea, previous);
+		if (ea->enabled)
+			eagov_revalidate_target(ea, ktime_get_ns());
 		if (ret || !ea->enabled || ea->target_state == state) {
 			ea->queued = false;
 			raw_spin_unlock_irqrestore(&ea->lock, flags);
@@ -748,6 +785,23 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak));
 }
 
+static ssize_t nexus_budget_show(struct gov_attr_set *set, char *buf)
+{
+	struct eagov_policy *ea = eagov_from_attrs(set);
+	unsigned long flags;
+	u64 credit, deadline;
+	bool active;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	credit = ea->oc_budget.credit;
+	deadline = ea->oc_budget.deadline;
+	active = ea->oc_budget.active;
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	return scnprintf(buf, PAGE_SIZE,
+		"engine=alice_nexus credit_ns=%llu deadline_ns=%llu active=%u\n",
+		(unsigned long long)credit, (unsigned long long)deadline, active);
+}
+
 static ssize_t energy_state_show(struct gov_attr_set *set, char *buf)
 {
 	struct eagov_policy *ea = eagov_from_attrs(set);
@@ -821,6 +875,7 @@ static struct governor_attr energy_step = __ATTR_RO(energy_step);
 static struct governor_attr org_freq = __ATTR_RO(org_freq);
 static struct governor_attr eng_freq = __ATTR_RO(eng_freq);
 static struct governor_attr oc_status = __ATTR_RO(oc_status);
+static struct governor_attr nexus_budget = __ATTR_RO(nexus_budget);
 static struct governor_attr energy_delta = __ATTR_RO(energy_delta);
 static struct governor_attr energy_steps = __ATTR_RO(energy_steps);
 static struct governor_attr predicted_energy = __ATTR_RO(predicted_energy);
@@ -832,6 +887,7 @@ static struct attribute *eagov_attributes[] = {
 	&org_freq.attr,
 	&eng_freq.attr,
 	&oc_status.attr,
+	&nexus_budget.attr,
 	&energy_delta.attr,
 	&energy_steps.attr,
 	&predicted_energy.attr,
@@ -880,10 +936,12 @@ static int eagov_init(struct cpufreq_policy *policy)
 	raw_spin_lock_init(&ea->lock);
 	mutex_init(&ea->work_lock);
 	init_irq_work(&ea->irq_work, eagov_irq_work);
+	hrtimer_init(&ea->oc_timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
+	ea->oc_timer.function = eagov_oc_timer;
 	init_kthread_work(&ea->work, eagov_work);
 	init_kthread_worker(&ea->worker);
 	ea->thread = kthread_create(kthread_worker_fn, &ea->worker,
-				    "energy_aware:%u", policy->cpu);
+				    "alice_nexus:%u", policy->cpu);
 	if (IS_ERR(ea->thread)) {
 		ret = PTR_ERR(ea->thread);
 		goto free_model;
@@ -924,6 +982,7 @@ static int eagov_exit(struct cpufreq_policy *policy)
 {
 	struct eagov_policy *ea = policy->governor_data;
 
+	hrtimer_cancel(&ea->oc_timer);
 	flush_kthread_worker(&ea->worker);
 	kthread_stop(ea->thread);
 	mutex_destroy(&ea->work_lock);
@@ -945,7 +1004,7 @@ static int eagov_start(struct cpufreq_policy *policy)
 	ea->power_delta = 0;
 	ea->last_scan = 0;
 	ea->last_freq_update = 0;
-	ea->oc_demand_since = ea->oc_until = ea->oc_cooldown_until = 0;
+	nexus_budget_reset(&ea->oc_budget, ktime_get_ns());
 	ea->oc_entries = 0;
 	ea->oc_active = false;
 	ea->max_applied_khz = 0;
@@ -979,6 +1038,7 @@ static int eagov_stop(struct cpufreq_policy *policy)
 	raw_spin_lock_irqsave(&ea->lock, flags);
 	ea->enabled = false;
 	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	hrtimer_cancel(&ea->oc_timer);
 	irq_work_sync(&ea->irq_work);
 	kthread_cancel_work_sync(&ea->work);
 	return 0;
@@ -1023,7 +1083,7 @@ static int cpufreq_energy_aware_cb(struct cpufreq_policy *policy,
 static
 #endif
 struct cpufreq_governor cpufreq_gov_energy_aware = {
-	.name = "energy_aware",
+	.name = "alice_nexus",
 	.governor = cpufreq_energy_aware_cb,
 	.owner = THIS_MODULE,
 };
@@ -1045,4 +1105,3 @@ static int __init eagov_register(void)
 	return ret;
 }
 fs_initcall(eagov_register);
-

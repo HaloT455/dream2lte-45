@@ -629,6 +629,11 @@ static int cpufreq_parse_governor(char *str_governor, unsigned int *policy,
 		mutex_lock(&cpufreq_governor_mutex);
 
 		t = find_governor(str_governor);
+#ifdef CONFIG_CPU_FREQ_ENERGY_AWARE_ONLY
+		/* Old Android init scripts may still request the EGO name. */
+		if (!t && !strncasecmp(str_governor, "energy_aware", CPUFREQ_NAME_LEN))
+			t = find_governor("alice_nexus");
+#endif
 
 		if (t == NULL) {
 			int ret;
