@@ -1,0 +1,21 @@
+name: ALICE Aware NextGen regression gates
+on:
+  push:
+    branches: [work/alice-aware-nextgen]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Aware worker interleavings
+        run: python3 scripts/test_energy_aware_worker.py
+      - name: MGLRU reclaim static regression
+        run: python3 scripts/test_mglru_reclaim_stability.py
+      - name: MGLRU accounting regression
+        run: python3 scripts/test_mglru_accounting_audit.py
+      - name: Scope
+        run: echo "Source regression only; no boot image or device validation."
