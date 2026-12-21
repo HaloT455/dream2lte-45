@@ -207,6 +207,11 @@ static void eagov_update_auto_oc(struct eagov_policy *ea, u64 time,
 		hrtimer_start(&ea->oc_timer, ns_to_ktime(ea->oc_budget.deadline),
 			      HRTIMER_MODE_ABS);
 	}
+	/* Do not wake a CPU at the deadline of an already revoked lease.
+	 * Never wait for a callback while holding ea->lock.
+	 */
+	if (ea->oc_active && !ea->oc_budget.active)
+		hrtimer_try_to_cancel(&ea->oc_timer);
 	ea->oc_active = ea->oc_budget.active;
 }
 
@@ -226,6 +231,8 @@ static void eagov_revalidate_target(struct eagov_policy *ea, u64 now)
 		nexus_budget_reset(&ea->oc_budget, now);
 	else
 		nexus_budget_expire(&ea->oc_budget, now);
+	if (ea->oc_active && !ea->oc_budget.active)
+		hrtimer_try_to_cancel(&ea->oc_timer);
 	ea->oc_active = ea->oc_budget.active;
 	high = eagov_limit_oc(ea, high);
 	if (state == EAGOV_NO_STATE)
@@ -246,10 +253,16 @@ static enum hrtimer_restart eagov_oc_timer(struct hrtimer *timer)
 	struct eagov_policy *ea = container_of(timer, struct eagov_policy,
 					       oc_timer);
 	unsigned long flags;
+	u64 now;
 
 	raw_spin_lock_irqsave(&ea->lock, flags);
-	if (ea->enabled) {
-		eagov_revalidate_target(ea, ktime_get_ns());
+	now = ktime_get_ns();
+	/* A callback may already have started when its lease was canceled,
+	 * or a new lease may have been armed while it waited for ea->lock.
+	 */
+	if (ea->enabled && ea->oc_active &&
+	    (now >= ea->oc_budget.deadline || now < ea->oc_budget.accounted)) {
+		eagov_revalidate_target(ea, now);
 		if (!ea->queued && ea->target_state != EAGOV_NO_STATE &&
 		    ea->target_state != ea->applied_state) {
 			ea->queued = true;

@@ -966,31 +966,38 @@ EXPORT_SYMBOL_GPL(pm_wakeup_event);
 void pm_get_active_wakeup_sources(char *pending_wakeup_source, size_t max)
 {
 	struct wakeup_source *ws, *last_active_ws = NULL;
-	int len = 0;
-	bool active = false;
+	s64 stamp, last_stamp = 0;
+	size_t len = 0;
+	int srcuidx;
+	bool active = false, ws_active;
 
-	rcu_read_lock();
+	if (!max)
+		return;
+	/* wakeup_source_remove() waits for wakeup_srcu, not classic RCU. */
+	srcuidx = srcu_read_lock(&wakeup_srcu);
 	list_for_each_entry_rcu(ws, &wakeup_sources, entry) {
-		if (ws->active && len < max) {
+		/* Snapshot, not an eligibility decision. Avoid taking ws->lock
+		 * in this exported helper (callers may already hold it).
+		 */
+		ws_active = ws->active; /* one-bit field, best-effort snapshot */
+		stamp = READ_ONCE(ws->last_time.tv64);
+		if (ws_active) {
 			if (!active)
 				len += scnprintf(pending_wakeup_source, max,
 						"Pending Wakeup Sources: ");
-			len += scnprintf(pending_wakeup_source + len, max - len,
-				"%s ", ws->name);
+			if (len < max)
+				len += scnprintf(pending_wakeup_source + len,
+						 max - len, "%s ", ws->name);
 			active = true;
-		} else if (!active &&
-			   (!last_active_ws ||
-			    ktime_to_ns(ws->last_time) >
-			    ktime_to_ns(last_active_ws->last_time))) {
+		} else if (!active && (!last_active_ws || stamp > last_stamp)) {
 			last_active_ws = ws;
+			last_stamp = stamp;
 		}
 	}
-	if (!active && last_active_ws) {
+	if (!active && last_active_ws)
 		scnprintf(pending_wakeup_source, max,
-				"Last active Wakeup Source: %s",
-				last_active_ws->name);
-	}
-	rcu_read_unlock();
+			  "Last active Wakeup Source: %s", last_active_ws->name);
+	srcu_read_unlock(&wakeup_srcu, srcuidx);
 }
 EXPORT_SYMBOL_GPL(pm_get_active_wakeup_sources);
 

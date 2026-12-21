@@ -924,7 +924,10 @@ static struct dhd_attr dhd_attr_pminfo =
 #endif /* DHD_PM_CONTROL_FROM_FILE */
 
 #ifdef LOGTRACE_FROM_FILE
-unsigned long logtrace_val = 1;
+/* Firmware trace is diagnostic, not a functional Wi-Fi event.
+ * Keep the existing sysfs opt-in, but do not subscribe by default.
+ */
+unsigned long logtrace_val = 0;
 
 static ssize_t
 show_logtrace_info(struct dhd_info *dev, char *buf)

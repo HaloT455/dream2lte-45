@@ -9,6 +9,7 @@
  */
 
 #include <linux/export.h>
+#include <linux/atomic.h>
 #include <linux/kobject.h>
 #include <linux/string.h>
 #include <linux/pm-trace.h>
@@ -417,14 +418,23 @@ power_attr(state);
  * are any wakeup events detected after 'wakeup_count' was written to.
  */
 
+/* Observe the existing suspend handshake without changing its semantics. */
+static atomic64_t nexus_wc_reads = ATOMIC64_INIT(0);
+static atomic64_t nexus_wc_ready = ATOMIC64_INIT(0);
+static atomic64_t nexus_wc_rejected = ATOMIC64_INIT(0);
+static atomic64_t nexus_wc_saved = ATOMIC64_INIT(0);
+
 static ssize_t wakeup_count_show(struct kobject *kobj,
 				struct kobj_attribute *attr,
 				char *buf)
 {
 	unsigned int val;
 
-	return pm_get_wakeup_count(&val, true) ?
-		sprintf(buf, "%u\n", val) : -EINTR;
+	atomic64_inc(&nexus_wc_reads);
+	if (!pm_get_wakeup_count(&val, true))
+		return -EINTR;
+	atomic64_inc(&nexus_wc_ready);
+	return sprintf(buf, "%u\n", val);
 }
 
 static ssize_t wakeup_count_store(struct kobject *kobj,
@@ -445,10 +455,13 @@ static ssize_t wakeup_count_store(struct kobject *kobj,
 
 	error = -EINVAL;
 	if (sscanf(buf, "%u", &val) == 1) {
-		if (pm_save_wakeup_count(val))
+		if (pm_save_wakeup_count(val)) {
+			atomic64_inc(&nexus_wc_saved);
 			error = n;
-		else
+		} else {
+			atomic64_inc(&nexus_wc_rejected);
 			pm_print_active_wakeup_sources();
+		}
 	}
 
  out:
@@ -457,6 +470,45 @@ static ssize_t wakeup_count_store(struct kobject *kobj,
 }
 
 power_attr(wakeup_count);
+
+/* Root-readable snapshot. Never wait for wakeup sources to go inactive. */
+static ssize_t nexus_sleep_stats_show(struct kobject *kobj,
+				     struct kobj_attribute *attr, char *buf)
+{
+	unsigned int count;
+	bool ready;
+	size_t len;
+
+	ready = pm_get_wakeup_count(&count, false);
+	len = scnprintf(buf, PAGE_SIZE,
+		"wakeup_count=%u\nready=%u\n"
+		"reads=%lld\nready_reads=%lld\nsaved=%lld\nrejected=%lld\n"
+		"suspend_success=%d\nsuspend_fail=%d\n"
+		"failed_freeze=%d\nfailed_prepare=%d\nfailed_suspend=%d\n"
+		"failed_suspend_late=%d\nfailed_suspend_noirq=%d\n"
+		"failed_resume=%d\nfailed_resume_early=%d\nfailed_resume_noirq=%d\n",
+		count, (unsigned int)ready,
+		(long long)atomic64_read(&nexus_wc_reads),
+		(long long)atomic64_read(&nexus_wc_ready),
+		(long long)atomic64_read(&nexus_wc_saved),
+		(long long)atomic64_read(&nexus_wc_rejected),
+		READ_ONCE(suspend_stats.success), READ_ONCE(suspend_stats.fail),
+		READ_ONCE(suspend_stats.failed_freeze),
+		READ_ONCE(suspend_stats.failed_prepare),
+		READ_ONCE(suspend_stats.failed_suspend),
+		READ_ONCE(suspend_stats.failed_suspend_late),
+		READ_ONCE(suspend_stats.failed_suspend_noirq),
+		READ_ONCE(suspend_stats.failed_resume),
+		READ_ONCE(suspend_stats.failed_resume_early),
+		READ_ONCE(suspend_stats.failed_resume_noirq));
+	/* Reserve bytes for newline and terminator; names are best effort. */
+	pm_get_active_wakeup_sources(buf + len, PAGE_SIZE - len - 1);
+	len += strlen(buf + len);
+	return len + scnprintf(buf + len, PAGE_SIZE - len, "\n");
+}
+
+static struct kobj_attribute nexus_sleep_stats_attr =
+	__ATTR(nexus_sleep_stats, 0400, nexus_sleep_stats_show, NULL);
 
 #ifdef CONFIG_PM_AUTOSLEEP
 static ssize_t autosleep_show(struct kobject *kobj,
@@ -670,6 +722,7 @@ static struct attribute * g[] = {
 #ifdef CONFIG_PM_SLEEP
 	&pm_async_attr.attr,
 	&wakeup_count_attr.attr,
+	&nexus_sleep_stats_attr.attr,
 #ifdef CONFIG_PM_AUTOSLEEP
 	&autosleep_attr.attr,
 #endif

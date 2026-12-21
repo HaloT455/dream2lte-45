@@ -34,6 +34,13 @@ enum hrtimer_restart { HRTIMER_NORESTART };
 #define HRTIMER_MODE_ABS 0
 #define ns_to_ktime(ns) (ns)
 static void hrtimer_start(struct hrtimer *t, u64 d, int mode) { t->deadline = d; }
+static bool timer_callback_running;
+static int hrtimer_try_to_cancel(struct hrtimer *t) {
+    if (timer_callback_running) return -1;
+    int active = !!t->deadline;
+    t->deadline = 0;
+    return active;
+}
 
 #define NR_CPUS 2
 #define CPUFREQ_RELATION_L 0
@@ -127,6 +134,7 @@ static void reset(void) {
     state.enabled = true;
     irq_pending = work_pending = fail_driver = clamp_driver = stop_in_driver = false;
     irq_calls = driver_calls = last_applied = inject_count = 0;
+    timer_callback_running = false;
     now = 1;
     nexus_budget_reset(&state.oc_budget, now);
     state.oc_budget.credit = NEXUS_MAX_NS; /* rested device */
@@ -245,6 +253,7 @@ int main(void) {
     assert(state.oc_active && last_applied == 300);
     now += 2000000; request(120); drain();
     assert(!state.oc_active && last_applied == 200);
+    assert(!state.oc_timer.deadline); /* revoked lease is disarmed */
     now += 2000000; request(300); drain(); assert(!state.oc_active);
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
     request(200); drain(); now += NEXUS_DEMAND_NS; request(200); drain();
@@ -258,6 +267,35 @@ int main(void) {
     now = state.oc_timer.deadline;
     assert(eagov_oc_timer(&state.oc_timer) == HRTIMER_NORESTART);
     drain(); assert(!state.oc_active && last_applied == 200);
+
+    /* A racing obsolete callback cannot enqueue extra driver work. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    request(200); drain(); now += NEXUS_DEMAND_NS; request(200); drain();
+    u64 obsolete = state.oc_timer.deadline;
+    timer_callback_running = true;
+    now += 2000000; request(120); drain();
+    assert(!state.oc_active);
+    state.applied_state = EAGOV_NO_STATE; /* driver had clamped */
+    unsigned int before_irq = irq_calls;
+    now = obsolete;
+    assert(eagov_oc_timer(&state.oc_timer) == HRTIMER_NORESTART);
+    assert(irq_calls == before_irq && !irq_pending);
+    timer_callback_running = false;
+
+    /* An obsolete callback must not disturb a replacement deadline. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    request(200); drain(); now += NEXUS_DEMAND_NS; request(200); drain();
+    obsolete = state.oc_timer.deadline;
+    now += 2000000; request(120); drain();
+    request_at(200, obsolete + 180000000ULL); drain();
+    request_at(200, now + 10000000ULL); drain();
+    request_at(200, now + 10000000ULL); drain();
+    assert(state.oc_active && state.oc_timer.deadline > obsolete);
+    before_irq = irq_calls;
+    u64 new_deadline = state.oc_timer.deadline;
+    assert(eagov_oc_timer(&state.oc_timer) == HRTIMER_NORESTART);
+    assert(state.oc_active && state.oc_timer.deadline == new_deadline);
+    assert(irq_calls == before_irq);
 
     /* A delayed worker cannot apply an expired previously queued grant. */
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
