@@ -29,6 +29,7 @@ PREAMBLE = r'''
 typedef uint64_t u64;
 typedef int64_t s64;
 #include "alice_nexus_budget.h"
+#include "linux/alice_nexus_modes.h"
 struct hrtimer { u64 deadline; };
 enum hrtimer_restart { HRTIMER_NORESTART };
 #define HRTIMER_MODE_ABS 0
@@ -72,6 +73,7 @@ struct eagov_policy {
     unsigned int nr_native_states, last_peak, last_low, last_high;
     u64 last_scan, last_freq_update;
     struct nexus_budget oc_budget;
+    struct nexus_modes modes;
     struct hrtimer oc_timer;
     u64 oc_entries;
     unsigned int max_applied_khz;
@@ -132,6 +134,7 @@ static void reset(void) {
     eagov_auto_oc = false;
     state.target_state = state.applied_state = EAGOV_NO_STATE;
     state.enabled = true;
+    state.modes.mode = NEXUS_BALANCED;
     irq_pending = work_pending = fail_driver = clamp_driver = stop_in_driver = false;
     irq_calls = driver_calls = last_applied = inject_count = 0;
     timer_callback_running = false;
@@ -166,7 +169,7 @@ static void drain(void) {
 int main(void) {
     reset(); request(40); request(120); drain();
     assert(driver_calls == 1 && last_applied == 200 && state.applied_state == 1);
-    assert(state.org_freq == 134 && state.eng_freq == 200);
+    assert(state.org_freq == 144 && state.eng_freq == 200);
     request(120); assert(!irq_pending);  /* unchanged OPP */
 
     reset(); request(40); inject_count = 1; drain();
@@ -267,6 +270,7 @@ int main(void) {
     now = state.oc_timer.deadline;
     assert(eagov_oc_timer(&state.oc_timer) == HRTIMER_NORESTART);
     drain(); assert(!state.oc_active && last_applied == 200);
+    assert(state.modes.mode != NEXUS_PERFORMANCE_BURST);
 
     /* A racing obsolete callback cannot enqueue extra driver work. */
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
@@ -381,7 +385,56 @@ int main(void) {
     eagov_iowait_update(&io, 100, true, 200, TICK_NSEC);
     eagov_iowait_expire(&io, 99, TICK_NSEC);
     assert(io.boost == 0 && !io.pending); /* shared-scan clock rollback */
-    puts("PASS: NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
+
+    /* NX04: real request path selects all active modes and keeps EGO as
+     * the single OPP decision path. Deep sleep is owned by system PM. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    request_at(20, 20000000ULL); drain();
+    assert(state.modes.mode == NEXUS_BALANCED);
+    request_at(20, 32000000ULL); drain();
+    assert(state.modes.mode == NEXUS_ECO);
+    assert(state.modes.scans[NEXUS_ECO] == 1);
+    assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    assert(eagov_should_scan(&state, now + 4000000ULL, 20, 0));
+    assert(eagov_should_scan(&state, now, 160, 0)); /* immediate rise */
+    assert(eagov_should_scan(&state, now, 20, SCHED_CPUFREQ_DL));
+    struct eagov_iowait eco_io = {.pending=true, .boost=50};
+    assert(eagov_iowait_needs_scan(&state,&eco_io));
+    request_at(130, 34000000ULL); drain();
+    assert(state.modes.mode == NEXUS_ENERGY_AWARE);
+    assert(eagov_should_scan(&state, now+1000000ULL,130,0));
+    request_at(105, 35000000ULL); drain();
+    assert(state.modes.mode == NEXUS_ENERGY_AWARE); /* 50% exit threshold */
+    request_at(90, 36000000ULL); drain();
+    assert(state.modes.mode == NEXUS_BALANCED);
+    request_at(200, 50000000ULL); drain();
+    request_at(200, 50000000ULL + NEXUS_DEMAND_NS); drain();
+    assert(state.oc_active && state.modes.mode == NEXUS_PERFORMANCE_BURST);
+    qos_max=200; drain(); /* no queued work; next callback enforces ceiling */
+    request_at(200, now+1000000ULL); drain();
+    assert(!state.oc_active && state.modes.mode == NEXUS_ENERGY_AWARE);
+    assert(last_applied <= 200);
+    assert(!state.modes.scans[NEXUS_DEEP_SLEEP]);
+
+    /* Fresh low samples and sleep/accounting are independent. */
+    struct nexus_modes m = {.mode=NEXUS_BALANCED};
+    nexus_mode_sample(&m, 100000000, 20,20,200,false);
+    nexus_mode_sample(&m, 112000000, 20,20,200,false);
+    assert(m.mode==NEXUS_ECO);
+    nexus_mode_sample(&m, 100,20,20,200,false); /* monotonic rollback */
+    assert(m.mode==NEXUS_BALANCED);
+    nexus_mode_sample(&m, 101,20,100,200,false);
+    assert(m.mode==NEXUS_ENERGY_AWARE);
+    assert(!nexus_sleep_accounted(0) && nexus_sleep_accounted(1));
+    assert(nexus_mode_margin(NEXUS_ECO,false)==6);
+    assert(nexus_mode_margin(NEXUS_ENERGY_AWARE,false)==20);
+    assert(nexus_mode_margin(NEXUS_PERFORMANCE_BURST,true)==35);
+    assert(nexus_mode_margin(NEXUS_PERFORMANCE_BURST,false)==12);
+    assert(nexus_mode_scan_ns(NEXUS_PERFORMANCE_BURST)==2000000ULL);
+    nexus_mode_restart(&m);
+    assert(m.mode==NEXUS_BALANCED && !m.low_tracking);
+
+    puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
 '''
@@ -397,6 +450,6 @@ with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
     subprocess.run(shlex.split(os.environ.get("HOSTCC", "cc")) + [
         "-std=gnu11", "-O2", "-Wall", "-Wextra", "-Werror",
         "-Wno-unused-parameter", "-fsanitize=undefined", "-fno-sanitize-recover=all",
-        "-iquote" + str(ROOT / "kernel/sched"), str(test), "-o", str(binary)
+        "-iquote" + str(ROOT / "kernel/sched"), "-iquote" + str(ROOT / "include"), str(test), "-o", str(binary)
     ], check=True)
     subprocess.run([str(binary)], check=True, cwd=tmp)

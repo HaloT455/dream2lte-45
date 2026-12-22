@@ -24,6 +24,7 @@
 #include <linux/moduleparam.h>
 #include <linux/hrtimer.h>
 #include <linux/timekeeping.h>
+#include <linux/alice_nexus_modes.h>
 
 #include "sched.h"
 #include "energy_aware_model.h"
@@ -66,6 +67,7 @@ struct eagov_policy {
 	u64 last_scan;
 	u64 last_freq_update;
 	struct nexus_budget oc_budget;
+	struct nexus_modes modes;
 	struct hrtimer oc_timer;
 	u64 oc_entries;
 	bool oc_active;
@@ -234,6 +236,8 @@ static void eagov_revalidate_target(struct eagov_policy *ea, u64 now)
 	if (ea->oc_active && !ea->oc_budget.active)
 		hrtimer_try_to_cancel(&ea->oc_timer);
 	ea->oc_active = ea->oc_budget.active;
+	if (!ea->oc_active)
+		nexus_mode_revoke_burst(&ea->modes);
 	high = eagov_limit_oc(ea, high);
 	if (state == EAGOV_NO_STATE)
 		return;
@@ -553,7 +557,7 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	struct eagov_energy_choice choice;
 	struct ego_cpu_work cpus[NR_CPUS];
 	struct ego_workload work = { .cpus = cpus };
-	unsigned int cpu, low, high, raw_peak = 0;
+	unsigned int cpu, low, high, raw_peak = 0, native;
 	s64 window = eagov_sample_window();
 
 	for_each_cpu(cpu, ea->policy->cpus) {
@@ -592,20 +596,22 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	 * ego_map_util_freq() originally uses a 25% PELT margin before the
 	 * ego_find_energy_freq() energy search.  Exynos8895 model capacity
 	 * and CAL frequencies replace the A53 energy_table lookups.
-	 * ALice balanced uses 12% to avoid excessive headroom; the independent
-	 * capacity floor in the energy search still includes its 12.5% reserve.
+	 * NX04 adjusts the workload margin by event-driven NEXUS mode; the
+	 * independent capacity floor still includes its 12.5% reserve.
 	 */
 	eagov_qos_range(ea, &low, &high);
 	/* A storage wakeup alone must not arm an automatic OC burst. */
 	eagov_update_auto_oc(ea, time, raw_peak, high);
 	high = eagov_limit_oc(ea, high);
+	native = ea->model.states[ea->nr_native_states - 1].capacity;
+	nexus_mode_sample(&ea->modes, ktime_get_ns(), raw_peak, work.peak,
+			  native, ea->oc_active);
 	work.org_freq = ego_map_util_freq_8895(
 		work.peak,
 		ea->model.states[ea->model.nr_states - 1].frequency,
 		ea->model.states[ea->model.nr_states - 1].capacity,
-		ea->oc_active && ea->nr_native_states &&
-		raw_peak * 100U >= ea->model.states[ea->nr_native_states - 1].capacity * 80U ?
-		EAGOV_OC_MARGIN : EAGOV_MARGIN);
+		nexus_mode_margin(ea->modes.mode,
+			(u64)raw_peak * 100 >= (u64)native * 80));
 	ea->last_scan = time;
 	ea->last_peak = raw_peak;
 	ea->last_low = low;
@@ -656,7 +662,8 @@ static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
 	eagov_qos_range(ea, &low, &high);
 	high = eagov_limit_oc(ea, high);
 	return !ea->last_scan || elapsed < 0 ||
-		elapsed >= (s64)EAGOV_SCAN_NS || (flags & SCHED_CPUFREQ_DL) ||
+		elapsed >= (s64)nexus_mode_scan_ns(ea->modes.mode) ||
+		(flags & SCHED_CPUFREQ_DL) ||
 		low != ea->last_low || high != ea->last_high ||
 		ea->target_state == EAGOV_NO_STATE ||
 		(util > ea->last_peak && util - ea->last_peak >= threshold);
@@ -664,13 +671,15 @@ static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
 
 /* A pending native I/O boost that exceeds the current modeled target
  * should get an immediate EGO scan even when raw CPU utilization is flat.
- * Low boosts and already-satisfied boosts retain normal scan pacing.
+ * In Eco, also react to meaningful I/O above the last raw utilization.
+ * Other already-satisfied boosts retain normal scan pacing.
  */
 static bool eagov_iowait_needs_scan(struct eagov_policy *ea,
 				   const struct eagov_iowait *io)
 {
 	return io->pending && ea->target_state != EAGOV_NO_STATE &&
-		io->boost > ea->model.states[ea->target_state].capacity;
+		(io->boost > ea->model.states[ea->target_state].capacity ||
+		 (ea->modes.mode == NEXUS_ECO && io->boost > ea->last_peak));
 }
 
 static void eagov_update(struct update_util_data *hook, u64 time,
@@ -827,6 +836,31 @@ static ssize_t nexus_budget_show(struct gov_attr_set *set, char *buf)
 		(unsigned long long)credit, (unsigned long long)deadline, active);
 }
 
+/* Active cluster mode and model-scan counts, not hardware residency.
+ * Actual system sleep is recorded separately by /sys/power/nexus_sleep_stats.
+ */
+static ssize_t nexus_mode_show(struct gov_attr_set *set, char *buf)
+{
+	struct eagov_policy *ea = eagov_from_attrs(set);
+	struct nexus_modes modes;
+	unsigned long flags;
+	bool enabled;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	modes = ea->modes;
+	enabled = ea->enabled;
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	return scnprintf(buf, PAGE_SIZE,
+		"mode=%s transitions=%llu eco_scans=%llu balanced_scans=%llu "
+		"energy_aware_scans=%llu burst_scans=%llu\n",
+		enabled ? nexus_mode_name(modes.mode) : "stopped",
+		(unsigned long long)modes.transitions,
+		(unsigned long long)modes.scans[NEXUS_ECO],
+		(unsigned long long)modes.scans[NEXUS_BALANCED],
+		(unsigned long long)modes.scans[NEXUS_ENERGY_AWARE],
+		(unsigned long long)modes.scans[NEXUS_PERFORMANCE_BURST]);
+}
+
 static ssize_t energy_state_show(struct gov_attr_set *set, char *buf)
 {
 	struct eagov_policy *ea = eagov_from_attrs(set);
@@ -901,6 +935,7 @@ static struct governor_attr org_freq = __ATTR_RO(org_freq);
 static struct governor_attr eng_freq = __ATTR_RO(eng_freq);
 static struct governor_attr oc_status = __ATTR_RO(oc_status);
 static struct governor_attr nexus_budget = __ATTR_RO(nexus_budget);
+static struct governor_attr nexus_mode = __ATTR_RO(nexus_mode);
 static struct governor_attr energy_delta = __ATTR_RO(energy_delta);
 static struct governor_attr energy_steps = __ATTR_RO(energy_steps);
 static struct governor_attr predicted_energy = __ATTR_RO(predicted_energy);
@@ -913,6 +948,7 @@ static struct attribute *eagov_attributes[] = {
 	&eng_freq.attr,
 	&oc_status.attr,
 	&nexus_budget.attr,
+	&nexus_mode.attr,
 	&energy_delta.attr,
 	&energy_steps.attr,
 	&predicted_energy.attr,
@@ -959,6 +995,7 @@ static int eagov_init(struct cpufreq_policy *policy)
 		goto free_policy;
 	}
 	raw_spin_lock_init(&ea->lock);
+	ea->modes.mode = NEXUS_BALANCED;
 	mutex_init(&ea->work_lock);
 	init_irq_work(&ea->irq_work, eagov_irq_work);
 	hrtimer_init(&ea->oc_timer, CLOCK_MONOTONIC, HRTIMER_MODE_ABS);
@@ -1021,7 +1058,12 @@ static int eagov_exit(struct cpufreq_policy *policy)
 static int eagov_start(struct cpufreq_policy *policy)
 {
 	struct eagov_policy *ea = policy->governor_data;
+	unsigned long flags;
 	unsigned int cpu;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	nexus_mode_restart(&ea->modes);
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
 
 	ea->target_state = EAGOV_NO_STATE;
 	ea->applied_state = EAGOV_NO_STATE;
@@ -1042,7 +1084,9 @@ static int eagov_start(struct cpufreq_policy *policy)
 		memset(sample, 0, sizeof(*sample));
 		sample->policy = ea;
 	}
+	raw_spin_lock_irqsave(&ea->lock, flags);
 	ea->enabled = true;
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
 	for_each_cpu(cpu, policy->cpus) {
 		struct eagov_cpu *sample = &per_cpu(eagov_cpus, cpu);
 

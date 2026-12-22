@@ -33,6 +33,7 @@
 #include <linux/wakeup_reason.h>
 #include <linux/timekeeping.h>
 #include <linux/atomic.h>
+#include <linux/alice_nexus_modes.h>
 
 #include "power.h"
 
@@ -45,6 +46,7 @@ EXPORT_SYMBOL_GPL(pm_suspend_global_flags);
 /* Boot-wide telemetry only; no timers, no periodic sampling, no wakeup masks. */
 static atomic64_t nexus_mem_buckets[4];
 static atomic64_t nexus_mem_sleep_ns;
+static atomic64_t nexus_deep_sleep_entries;
 static atomic64_t nexus_mem_fail;
 static atomic64_t nexus_platform_enter;
 static atomic64_t nexus_platform_fail;
@@ -75,6 +77,8 @@ static void nexus_record_mem(u64 before, u64 after, int error)
 	u64 ns = after >= before ? after - before : 0;
 
 	atomic64_add(ns, &nexus_mem_sleep_ns);
+	if (nexus_sleep_accounted(ns))
+		atomic64_inc(&nexus_deep_sleep_entries);
 	if (error)
 		atomic64_inc(&nexus_mem_fail);
 	else
@@ -87,6 +91,7 @@ int nexus_suspend_stats_append(char *buf, size_t size)
 		"mem_success_lt10ms=%lld\nmem_success_lt100ms=%lld\n"
 		"mem_success_lt1s=%lld\nmem_success_ge1s=%lld\n"
 		"mem_fail=%lld\nmem_accounted_sleep_ns=%lld\n"
+		"%s_accounted_entries=%lld\n"
 		"platform_enter=%lld\nplatform_fail=%lld\nplatform_last_errno=%d\n",
 		(long long)atomic64_read(&nexus_mem_buckets[0]),
 		(long long)atomic64_read(&nexus_mem_buckets[1]),
@@ -94,6 +99,8 @@ int nexus_suspend_stats_append(char *buf, size_t size)
 		(long long)atomic64_read(&nexus_mem_buckets[3]),
 		(long long)atomic64_read(&nexus_mem_fail),
 		(long long)atomic64_read(&nexus_mem_sleep_ns),
+		nexus_mode_name(NEXUS_DEEP_SLEEP),
+		(long long)atomic64_read(&nexus_deep_sleep_entries),
 		(long long)atomic64_read(&nexus_platform_enter),
 		(long long)atomic64_read(&nexus_platform_fail),
 		READ_ONCE(nexus_platform_errno));

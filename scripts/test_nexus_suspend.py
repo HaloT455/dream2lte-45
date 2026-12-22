@@ -16,9 +16,10 @@ code = r'''
 #include <stdint.h>
 #include <stdio.h>
 typedef uint64_t u64;
+#include "linux/alice_nexus_modes.h"
 typedef int suspend_state_t;
 typedef int64_t atomic64_t;
-static atomic64_t nexus_mem_buckets[4], nexus_mem_sleep_ns, nexus_mem_fail;
+static atomic64_t nexus_mem_buckets[4], nexus_mem_sleep_ns, nexus_mem_fail, nexus_deep_sleep_entries;
 #define atomic64_add(n,p) (*(p) += (n))
 #define atomic64_inc(p) (++*(p))
 #define pr_info(...) ((void)0)
@@ -59,11 +60,12 @@ int main(void) {
     assert(nexus_mem_buckets[0]==2 && nexus_mem_buckets[1]==1 &&
       nexus_mem_buckets[2]==1 && nexus_mem_buckets[3]==1);
     assert(nexus_mem_fail==1 && nexus_mem_sleep_ns==1110000010);
+    assert(nexus_deep_sleep_entries==4);
     puts("PASS: Exynos PSCI 0/positive/errno, skipped entry, CP/VTS, residency buckets");
 }
 '''
 with tempfile.TemporaryDirectory() as tmp:
     f=Path(tmp)/'test.c'; f.write_text(code)
     b=Path(tmp)/'test'
-    subprocess.run(shlex.split(os.environ.get('HOSTCC','cc'))+['-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-fsanitize=undefined','-fno-sanitize-recover=all',str(f),'-o',str(b)],check=True)
+    subprocess.run(shlex.split(os.environ.get('HOSTCC','cc'))+['-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-parameter','-fsanitize=undefined','-fno-sanitize-recover=all','-iquote'+str(root/'include'),str(f),'-o',str(b)],check=True)
     subprocess.run([str(b)],check=True)
