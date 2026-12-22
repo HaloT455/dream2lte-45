@@ -46,6 +46,7 @@ MODULE_PARM_DESC(allow_oc, "Allow estimated overclock OPPs in EGO selection");
 #define EAGOV_MARGIN 12U
 #define EAGOV_DOWN_NS 8000000ULL
 #define EAGOV_OC_MARGIN 35U
+#define EAGOV_UP_RETRY_NS 8000000ULL
 
 struct eagov_policy {
 	struct cpufreq_policy *policy;
@@ -64,6 +65,11 @@ struct eagov_policy {
 	struct task_struct *thread;
 	unsigned int target_state;
 	unsigned int applied_state;
+	/* Observe successful native up-clamps; avoid retrying unchanged limits. */
+	bool retry_valid;
+	unsigned int retry_state, retry_cur, retry_low, retry_high;
+	u64 retry_at;
+	u64 driver_calls, driver_errors, driver_clamps, up_retry_skips;
 	u64 last_scan;
 	u64 last_freq_update;
 	struct nexus_budget oc_budget;
@@ -551,6 +557,28 @@ static u64 eagov_busy_power(struct eagov_policy *ea, unsigned int index)
 		state->cluster_power;
 }
 
+/* Only a successful native upward clamp qualifies. Never defer a down
+ * request, a changed QoS/OPP, an OC lease, or a clock discontinuity.
+ * Scheduler-driven retries only; no new wakeup timer.
+ */
+static bool eagov_defer_up_retry(struct eagov_policy *ea, unsigned int state,
+				 unsigned int low, unsigned int high, u64 now)
+{
+	unsigned int cur = READ_ONCE(ea->policy->cur);
+
+	if (!ea->retry_valid || ea->oc_active || state >= ea->nr_native_states ||
+	    state != ea->retry_state || cur != ea->retry_cur ||
+	    low != ea->retry_low || high != ea->retry_high ||
+	    cur < low || cur > high ||
+	    cur >= ea->model.states[state].frequency ||
+	    now < ea->retry_at || now - ea->retry_at >= EAGOV_UP_RETRY_NS) {
+		ea->retry_valid = false;
+		return false;
+	}
+	ea->up_retry_skips++;
+	return true;
+}
+
 /* Called under ea->lock. The energy model is the only decision path. */
 static void eagov_request(struct eagov_policy *ea, u64 time)
 {
@@ -633,8 +661,10 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 		choice.state = ea->target_state;
 		choice.energy = ego_compute_energy(&ea->model, choice.state, &work);
 	}
-	if (choice.state != ea->target_state)
+	if (choice.state != ea->target_state) {
 		ea->last_freq_update = time;
+		ea->retry_valid = false;
+	}
 
 	/* QoS can change the hardware OPP outside this governor's worker. */
 	if (!ea->queued && ea->applied_state != EAGOV_NO_STATE &&
@@ -644,7 +674,8 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	ea->org_freq = work.org_freq;
 	ea->eng_freq = ea->model.states[choice.state].frequency;
 	ea->target_state = choice.state;
-	if (ea->enabled && !ea->queued && ea->applied_state != choice.state) {
+	if (ea->enabled && !ea->queued && ea->applied_state != choice.state &&
+	    !eagov_defer_up_retry(ea, choice.state, low, high, ktime_get_ns())) {
 		ea->queued = true;
 		irq_work_queue(&ea->irq_work);
 	}
@@ -697,6 +728,8 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 	sample->util = util;
 	sample->time = time;
 	sample->valid = true;
+	if (flags & SCHED_CPUFREQ_DL)
+		ea->retry_valid = false;
 	if (ea->enabled && (eagov_should_scan(ea, time, util, flags) ||
 			    eagov_iowait_needs_scan(ea, &sample->iowait)))
 		eagov_request(ea, time);
@@ -707,7 +740,8 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 static void eagov_work(struct kthread_work *work)
 {
 	struct eagov_policy *ea = container_of(work, struct eagov_policy, work);
-	unsigned int state, frequency, previous;
+	unsigned int state, frequency, previous, low, high, cur;
+	unsigned int before_low, before_high;
 	unsigned long flags;
 	int attempt, ret;
 
@@ -724,6 +758,10 @@ static void eagov_work(struct kthread_work *work)
 		}
 		frequency = ea->model.states[state].frequency;
 		previous = ea->applied_state;
+		ea->retry_valid = false;
+		before_low = ea->last_low;
+		before_high = ea->last_high;
+		ea->driver_calls++;
 		raw_spin_unlock_irqrestore(&ea->lock, flags);
 
 		ret = __cpufreq_driver_target(ea->policy, frequency,
@@ -731,8 +769,29 @@ static void eagov_work(struct kthread_work *work)
 
 		raw_spin_lock_irqsave(&ea->lock, flags);
 		/* QoS may clamp the driver: acknowledge only an applied OPP. */
-		ea->applied_state = !ret && ea->policy->cur == frequency ?
+		cur = READ_ONCE(ea->policy->cur);
+		ea->applied_state = !ret && cur == frequency ?
 				    state : EAGOV_NO_STATE;
+		if (ret)
+			ea->driver_errors++;
+		else if (cur != frequency)
+			ea->driver_clamps++;
+		/* Most transitions succeed; only read QoS again on a mismatch. */
+		if (!ret && ea->enabled && !ea->oc_active &&
+		    state == ea->target_state &&
+		    state < ea->nr_native_states && cur < frequency) {
+			eagov_qos_range(ea, &low, &high);
+			high = eagov_limit_oc(ea, high);
+			if (low == before_low && high == before_high &&
+			    cur >= low && cur <= high) {
+				ea->retry_valid = true;
+				ea->retry_state = state;
+				ea->retry_cur = cur;
+				ea->retry_low = low;
+				ea->retry_high = high;
+				ea->retry_at = ktime_get_ns();
+			}
+		}
 		if (ea->applied_state != EAGOV_NO_STATE)
 			ea->max_applied_khz = max(ea->max_applied_khz, frequency);
 		if (ea->applied_state != EAGOV_NO_STATE && previous != state)
@@ -808,7 +867,9 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		"auto_oc=%u allow_oc=%u active=%u bursts=%llu "
 		"native_max_khz=%u modeled_max_khz=%u policy_max_khz=%u "
 		"qos_min_khz=%u qos_max_khz=%u target_khz=%u "
-		"policy_cur_khz=%u max_applied_khz=%u raw_peak=%u\n",
+		"policy_cur_khz=%u max_applied_khz=%u raw_peak=%u "
+		"driver_calls=%llu driver_errors=%llu driver_clamps=%llu "
+		"up_retry_skips=%llu\n",
 		READ_ONCE(eagov_auto_oc), READ_ONCE(eagov_allow_oc),
 		READ_ONCE(ea->oc_active),
 		(unsigned long long)READ_ONCE(ea->oc_entries),
@@ -816,7 +877,11 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		ea->model.states[ea->model.nr_states - 1].frequency,
 		READ_ONCE(ea->policy->max), low, high,
 		READ_ONCE(ea->eng_freq), READ_ONCE(ea->policy->cur),
-		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak));
+		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak),
+		(unsigned long long)READ_ONCE(ea->driver_calls),
+		(unsigned long long)READ_ONCE(ea->driver_errors),
+		(unsigned long long)READ_ONCE(ea->driver_clamps),
+		(unsigned long long)READ_ONCE(ea->up_retry_skips));
 }
 
 static ssize_t nexus_budget_show(struct gov_attr_set *set, char *buf)
@@ -1075,6 +1140,9 @@ static int eagov_start(struct cpufreq_policy *policy)
 	ea->oc_entries = 0;
 	ea->oc_active = false;
 	ea->max_applied_khz = 0;
+	ea->retry_valid = false;
+	ea->driver_calls = ea->driver_errors = ea->driver_clamps = 0;
+	ea->up_retry_skips = 0;
 	ea->last_peak = ea->last_low = ea->last_high = 0;
 	ea->org_freq = 0;
 	ea->eng_freq = 0;
@@ -1122,6 +1190,7 @@ static int eagov_limits(struct cpufreq_policy *policy)
 	cpufreq_policy_apply_limits(policy);
 	raw_spin_lock_irqsave(&ea->lock, flags);
 	ea->applied_state = EAGOV_NO_STATE;
+	ea->retry_valid = false;
 	if (ea->enabled)
 		eagov_request(ea, sched_clock_cpu(policy->cpu));
 	raw_spin_unlock_irqrestore(&ea->lock, flags);
