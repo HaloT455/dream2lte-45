@@ -31,6 +31,8 @@
 #include <linux/compiler.h>
 #include <linux/moduleparam.h>
 #include <linux/wakeup_reason.h>
+#include <linux/timekeeping.h>
+#include <linux/atomic.h>
 
 #include "power.h"
 
@@ -39,6 +41,63 @@ const char *pm_states[PM_SUSPEND_MAX];
 
 unsigned int pm_suspend_global_flags;
 EXPORT_SYMBOL_GPL(pm_suspend_global_flags);
+
+/* Boot-wide telemetry only; no timers, no periodic sampling, no wakeup masks. */
+static atomic64_t nexus_mem_buckets[4];
+static atomic64_t nexus_mem_sleep_ns;
+static atomic64_t nexus_mem_fail;
+static atomic64_t nexus_platform_enter;
+static atomic64_t nexus_platform_fail;
+static int nexus_platform_errno;
+
+static unsigned int nexus_sleep_bucket(u64 ns)
+{
+	if (ns < 10000000ULL)
+		return 0;
+	if (ns < 100000000ULL)
+		return 1;
+	if (ns < 1000000000ULL)
+		return 2;
+	return 3;
+}
+
+/* CLOCK_BOOTTIME offset grows by timekeeping's accounting of sleep.
+ * Reading the offset via a seqcount avoids subtracting two separate clocks.
+ * Counters describe accounted sleep, not a hardware residency measurement.
+ */
+static u64 nexus_sleep_offset(void)
+{
+	return ktime_to_ns(ktime_mono_to_any(ns_to_ktime(0), TK_OFFS_BOOT));
+}
+
+static void nexus_record_mem(u64 before, u64 after, int error)
+{
+	u64 ns = after >= before ? after - before : 0;
+
+	atomic64_add(ns, &nexus_mem_sleep_ns);
+	if (error)
+		atomic64_inc(&nexus_mem_fail);
+	else
+		atomic64_inc(&nexus_mem_buckets[nexus_sleep_bucket(ns)]);
+}
+
+int nexus_suspend_stats_append(char *buf, size_t size)
+{
+	return scnprintf(buf, size,
+		"mem_success_lt10ms=%lld\nmem_success_lt100ms=%lld\n"
+		"mem_success_lt1s=%lld\nmem_success_ge1s=%lld\n"
+		"mem_fail=%lld\nmem_accounted_sleep_ns=%lld\n"
+		"platform_enter=%lld\nplatform_fail=%lld\nplatform_last_errno=%d\n",
+		(long long)atomic64_read(&nexus_mem_buckets[0]),
+		(long long)atomic64_read(&nexus_mem_buckets[1]),
+		(long long)atomic64_read(&nexus_mem_buckets[2]),
+		(long long)atomic64_read(&nexus_mem_buckets[3]),
+		(long long)atomic64_read(&nexus_mem_fail),
+		(long long)atomic64_read(&nexus_mem_sleep_ns),
+		(long long)atomic64_read(&nexus_platform_enter),
+		(long long)atomic64_read(&nexus_platform_fail),
+		READ_ONCE(nexus_platform_errno));
+}
 
 static const struct platform_suspend_ops *suspend_ops;
 static const struct platform_freeze_ops *freeze_ops;
@@ -394,6 +453,10 @@ static int suspend_enter(suspend_state_t state, bool *wakeup)
 			trace_suspend_resume(TPS("machine_suspend"),
 				state, true);
 			error = suspend_ops->enter(state);
+			atomic64_inc(&nexus_platform_enter);
+			if (error)
+				atomic64_inc(&nexus_platform_fail);
+			WRITE_ONCE(nexus_platform_errno, error);
 			trace_suspend_resume(TPS("machine_suspend"),
 				state, false);
 			events_check_enabled = false;
@@ -499,6 +562,7 @@ static void suspend_finish(void)
  */
 static int enter_state(suspend_state_t state)
 {
+	u64 sleep_before = 0;
 	int error;
 
 	trace_suspend_resume(TPS("suspend_enter"), state, true);
@@ -515,6 +579,8 @@ static int enter_state(suspend_state_t state)
 	}
 	if (!mutex_trylock(&pm_mutex))
 		return -EBUSY;
+	if (state == PM_SUSPEND_MEM)
+		sleep_before = nexus_sleep_offset();
 
 	if (state == PM_SUSPEND_FREEZE)
 		freeze_begin();
@@ -538,6 +604,8 @@ static int enter_state(suspend_state_t state)
 	pr_debug("PM: Finishing wakeup.\n");
 	suspend_finish();
  Unlock:
+	if (state == PM_SUSPEND_MEM)
+		nexus_record_mem(sleep_before, nexus_sleep_offset(), error);
 	mutex_unlock(&pm_mutex);
 	return error;
 }

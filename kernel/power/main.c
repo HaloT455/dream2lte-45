@@ -501,6 +501,9 @@ static ssize_t nexus_sleep_stats_show(struct kobject *kobj,
 		READ_ONCE(suspend_stats.failed_resume),
 		READ_ONCE(suspend_stats.failed_resume_early),
 		READ_ONCE(suspend_stats.failed_resume_noirq));
+#ifdef CONFIG_SUSPEND
+	len += nexus_suspend_stats_append(buf + len, PAGE_SIZE - len);
+#endif
 	/* Reserve bytes for newline and terminator; names are best effort. */
 	pm_get_active_wakeup_sources(buf + len, PAGE_SIZE - len - 1);
 	len += strlen(buf + len);

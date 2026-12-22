@@ -355,7 +355,16 @@ int main(void) {
     request_at(40, now + EAGOV_DOWN_NS); drain();
     assert(last_applied == 200); /* real peer demand still selects native OPP */
 
-    struct eagov_iowait io = {0};
+    /* True I/O headroom crosses the selected capacity: scan now,
+     * regardless of the ordinary 2ms utilization scan window. */
+    reset(); request(40); drain();
+    struct eagov_iowait io = {.pending = true, .boost = 100};
+    assert(!eagov_iowait_needs_scan(&state, &io));
+    io.boost = 101;
+    assert(eagov_iowait_needs_scan(&state, &io));
+    io.pending = false;
+    assert(!eagov_iowait_needs_scan(&state, &io));
+    io = (struct eagov_iowait){0};
     u64 wake = 1;
     for (unsigned int expected = 25; expected <= 200; expected *= 2) {
         eagov_iowait_update(&io, wake++, true, 200, 4000000ULL);
@@ -378,7 +387,7 @@ int main(void) {
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_work", "eagov_irq_work")
+names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
 code = PREAMBLE + defines + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:

@@ -662,6 +662,17 @@ static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
 		(util > ea->last_peak && util - ea->last_peak >= threshold);
 }
 
+/* A pending native I/O boost that exceeds the current modeled target
+ * should get an immediate EGO scan even when raw CPU utilization is flat.
+ * Low boosts and already-satisfied boosts retain normal scan pacing.
+ */
+static bool eagov_iowait_needs_scan(struct eagov_policy *ea,
+				   const struct eagov_iowait *io)
+{
+	return io->pending && ea->target_state != EAGOV_NO_STATE &&
+		io->boost > ea->model.states[ea->target_state].capacity;
+}
+
 static void eagov_update(struct update_util_data *hook, u64 time,
 			 unsigned int flags)
 {
@@ -677,7 +688,8 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 	sample->util = util;
 	sample->time = time;
 	sample->valid = true;
-	if (ea->enabled && eagov_should_scan(ea, time, util, flags))
+	if (ea->enabled && (eagov_should_scan(ea, time, util, flags) ||
+			    eagov_iowait_needs_scan(ea, &sample->iowait)))
 		eagov_request(ea, time);
 	raw_spin_unlock(&ea->lock);
 }

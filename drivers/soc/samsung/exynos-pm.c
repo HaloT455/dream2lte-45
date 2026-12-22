@@ -236,6 +236,10 @@ static int exynos_pm_syscore_suspend(void)
 		return -EINVAL;
 	}
 
+	/* Until PSCI actually returns success, undo preparation as an abort.
+	 * syscore_resume may run without ->enter() when a wakeup is pending.
+	 */
+	pm_info->is_early_wakeup = true;
 	pm_info->is_cp_call = abox_is_on();
 	if (pm_info->is_cp_call || pm_dbg->test_cp_call) {
 		exynos_prepare_sys_powerdown(pm_info->cp_call_mode_idx);
@@ -295,6 +299,7 @@ static int exynos_pm_prepare(void)
 static int exynos_pm_enter(suspend_state_t state)
 {
 	unsigned int psci_index;
+	int ret;
 
 #ifdef CONFIG_SEC_GPIO_DVS
 	/************************ Caution !!! ****************************/
@@ -317,12 +322,18 @@ static int exynos_pm_enter(suspend_state_t state)
 	/* This will also act as our return point when
 	 * we resume as it saves its own register state and restores it
 	 * during the resume. */
-	pm_info->is_early_wakeup = (bool)arm_cpuidle_suspend(psci_index);
-	if (pm_info->is_early_wakeup)
-		pr_info("%s %s: return to originator\n",
-				EXYNOS_PM_PREFIX, __func__);
+	ret = arm_cpuidle_suspend(psci_index);
+	pm_info->is_early_wakeup = ret != 0;
+	if (pm_info->is_early_wakeup) {
+		pr_info("%s %s: return to originator (%d)\n",
+				EXYNOS_PM_PREFIX, __func__, ret);
+		log_suspend_abort_reason("Exynos PSCI suspend returned %d", ret);
+	}
 
-	return pm_info->is_early_wakeup;
+	/* A positive platform error becomes a short successful sysfs write.
+	 * Return an errno instead; preserve actual negative PSCI errors.
+	 */
+	return ret > 0 ? -EAGAIN : ret;
 }
 
 static const struct platform_suspend_ops exynos_pm_ops = {
