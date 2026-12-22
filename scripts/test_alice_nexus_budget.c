@@ -22,30 +22,30 @@ int main(void)
 	assert(!step(&b, 2, true, true, 100));
 	assert(!step(&b, 4, true, true, 100)); /* no credit yet */
 	assert(!b.active);
-	assert(!step(&b, 181, true, false, 100)); /* idle fills; stale cannot arm */
+	assert(!step(&b, 241, true, false, 100)); /* idle fills; stale cannot arm */
 	assert(b.credit >= NEXUS_MAX_NS - 3);
-	assert(!step(&b, 182, true, true, 80));
-	assert(step(&b, 184, true, true, 80));
-	assert(b.deadline == 196 * NEXUS_MS);
+	assert(!step(&b, 242, true, true, 80));
+	assert(step(&b, 244, true, true, 80));
+	assert(b.deadline == 256 * NEXUS_MS);
 	assert(b.credit == 48 * NEXUS_MS);
-	assert(!step(&b, 185, true, true, 60)); /* early exit; no refund */
+	assert(!step(&b, 245, true, true, 60)); /* early exit; no refund */
 	assert(!b.active && b.credit == 48 * NEXUS_MS);
-	assert(!step(&b, 186, false, true, 100)); /* QoS denied: discard credit */
+	assert(!step(&b, 246, false, true, 100)); /* QoS denied: discard credit */
 	assert(!b.credit && !b.active && !b.demanding);
-	assert(!step(&b, 187, true, true, 100));
-	assert(!step(&b, 189, true, true, 100));
-	assert(!step(&b, 380, true, false, 100));
-	assert(!step(&b, 381, true, true, 100));
-	assert(step(&b, 383, true, true, 100));
-	assert(b.deadline == 443 * NEXUS_MS && !b.credit);
-	assert(!nexus_budget_expire(&b, 442 * NEXUS_MS));
-	assert(nexus_budget_expire(&b, 443 * NEXUS_MS));
+	assert(!step(&b, 247, true, true, 100));
+	assert(!step(&b, 249, true, true, 100));
+	assert(!step(&b, 500, true, false, 100));
+	assert(!step(&b, 501, true, true, 100));
+	assert(step(&b, 503, true, true, 100));
+	assert(b.deadline == 563 * NEXUS_MS && !b.credit);
+	assert(!nexus_budget_expire(&b, 562 * NEXUS_MS));
+	assert(nexus_budget_expire(&b, 563 * NEXUS_MS));
 	assert(!b.active);
-	assert(!step(&b, 400, true, true, 100)); /* monotonic regression */
+	assert(!step(&b, 460, true, true, 100)); /* monotonic regression */
 	assert(!b.credit && !b.active && !b.demanding);
 
 	/* Continuous 1ms callbacks for 10 seconds. Grant duty ratio is bounded
-	 * by 1/3 off-time recharge, starting with a zero budget. */
+	 * by 1/4 off-time recharge, starting with a zero budget. */
 	nexus_budget_reset(&b, 0);
 	for (ms = 1; ms <= 10000; ms++) {
 		if (step(&b, ms, true, true, 100)) {
@@ -57,7 +57,7 @@ int main(void)
 		assert(b.credit <= NEXUS_MAX_NS);
 	}
 	assert(entries > 10);
-	assert(total <= 2500 * NEXUS_MS + NEXUS_MAX_NS);
+	assert(total <= 2000 * NEXUS_MS + NEXUS_MAX_NS);
 
 	/* No auto permission from idle or disabled mode. */
 	nexus_budget_reset(&b, 0);
