@@ -105,7 +105,7 @@ static inline unsigned int nexus_mode_margin(enum nexus_mode mode,
 		bool high_raw)
 {
 	switch (mode) {
-	case NEXUS_ECO: return 6;
+	case NEXUS_ECO: return 12;
 	case NEXUS_ENERGY_AWARE: return 20;
 	case NEXUS_PERFORMANCE_BURST: return high_raw ? 35 : 12;
 	default: return 12;
@@ -115,8 +115,8 @@ static inline unsigned int nexus_mode_margin(enum nexus_mode mode,
 static inline u64 nexus_mode_scan_ns(enum nexus_mode mode)
 {
 	switch (mode) {
-	case NEXUS_ECO: return 4000000ULL;
-	case NEXUS_ENERGY_AWARE: return 1000000ULL;
+	case NEXUS_ECO: return 2000000ULL;
+	case NEXUS_ENERGY_AWARE: return 2000000ULL;
 	default: return 2000000ULL;
 	}
 }

@@ -394,18 +394,19 @@ int main(void) {
     request_at(20, 32000000ULL); drain();
     assert(state.modes.mode == NEXUS_ECO);
     assert(state.modes.scans[NEXUS_ECO] == 1);
-    assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 0));
-    assert(eagov_should_scan(&state, now + 4000000ULL, 20, 0));
+    assert(!eagov_should_scan(&state, now + 1000000ULL, 20, 0));
+    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
     assert(eagov_should_scan(&state, now, 160, 0)); /* immediate rise */
     assert(eagov_should_scan(&state, now, 20, SCHED_CPUFREQ_DL));
     struct eagov_iowait eco_io = {.pending=true, .boost=50};
     assert(eagov_iowait_needs_scan(&state,&eco_io));
     request_at(130, 34000000ULL); drain();
     assert(state.modes.mode == NEXUS_ENERGY_AWARE);
-    assert(eagov_should_scan(&state, now+1000000ULL,130,0));
-    request_at(105, 35000000ULL); drain();
+    assert(!eagov_should_scan(&state, now+1000000ULL,130,0));
+    assert(eagov_should_scan(&state, now+2000000ULL,130,0));
+    request_at(105, 36000000ULL); drain();
     assert(state.modes.mode == NEXUS_ENERGY_AWARE); /* 50% exit threshold */
-    request_at(90, 36000000ULL); drain();
+    request_at(90, 38000000ULL); drain();
     assert(state.modes.mode == NEXUS_BALANCED);
     request_at(200, 50000000ULL); drain();
     request_at(200, 50000000ULL + NEXUS_DEMAND_NS); drain();
@@ -426,11 +427,13 @@ int main(void) {
     nexus_mode_sample(&m, 101,20,100,200,false);
     assert(m.mode==NEXUS_ENERGY_AWARE);
     assert(!nexus_sleep_accounted(0) && nexus_sleep_accounted(1));
-    assert(nexus_mode_margin(NEXUS_ECO,false)==6);
+    assert(nexus_mode_margin(NEXUS_ECO,false)==12);
     assert(nexus_mode_margin(NEXUS_ENERGY_AWARE,false)==20);
     assert(nexus_mode_margin(NEXUS_PERFORMANCE_BURST,true)==35);
     assert(nexus_mode_margin(NEXUS_PERFORMANCE_BURST,false)==12);
     assert(nexus_mode_scan_ns(NEXUS_PERFORMANCE_BURST)==2000000ULL);
+    assert(nexus_mode_scan_ns(NEXUS_ECO)==2000000ULL);
+    assert(nexus_mode_scan_ns(NEXUS_ENERGY_AWARE)==2000000ULL);
     nexus_mode_restart(&m);
     assert(m.mode==NEXUS_BALANCED && !m.low_tracking);
 
