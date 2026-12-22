@@ -72,6 +72,9 @@ struct eagov_policy {
     unsigned int target_state, applied_state, org_freq, eng_freq;
     unsigned int nr_native_states, last_peak, last_low, last_high;
     u64 last_scan, last_freq_update;
+    bool retry_valid;
+    unsigned int retry_state, retry_cur, retry_low, retry_high;
+    u64 retry_at, driver_calls, driver_errors, driver_clamps, up_retry_skips;
     struct nexus_budget oc_budget;
     struct nexus_modes modes;
     struct hrtimer oc_timer;
@@ -186,6 +189,47 @@ int main(void) {
     reset(); request(40); clamp_driver = true; drain();
     assert(state.applied_state == EAGOV_NO_STATE); /* QoS clamp is not acknowledged */
     clamp_driver = false; request(40); drain(); assert(state.applied_state == 0);
+
+    /* NX06: native upward clamp coalesces repeated requests for 8ms,
+     * then retries without a timer; never acknowledges the clamped OPP. */
+    reset(); clamp_driver = true; request(120); drain();
+    assert(state.retry_valid && state.driver_clamps == 1);
+    assert(state.applied_state == EAGOV_NO_STATE && driver_calls == 1);
+    u64 retry = now;
+    request_at(120, retry + 2000000ULL); drain();
+    request_at(120, retry + 4000000ULL); drain();
+    assert(driver_calls == 1 && state.up_retry_skips == 2);
+    clamp_driver = false;
+    request_at(120, retry + EAGOV_UP_RETRY_NS); drain();
+    assert(driver_calls == 2 && state.applied_state == 1 && !state.retry_valid);
+
+    /* Downward clamp, errors, and changed QoS cannot be deferred. */
+    reset(); clamp_driver = true; request(40); drain();
+    assert(!state.retry_valid);
+    request_at(40, now + 2000000ULL); drain();
+    assert(driver_calls == 2);
+    reset(); clamp_driver = true; request(120); drain();
+    qos_min = 200; clamp_driver = false;
+    request_at(120, now + 1000000ULL); drain();
+    assert(driver_calls == 2 && policy.cur == 200);
+    reset(); clamp_driver = true; request(120); drain();
+    qos_max = 100; clamp_driver = false;
+    request_at(40, now + 1000000ULL); drain();
+    assert(policy.cur == 100 && driver_calls == 2);
+    reset(); clamp_driver = true; request(120); drain();
+    policy.cur = 100; clamp_driver = false;
+    request_at(120, now + 1000000ULL); drain();
+    assert(driver_calls == 2 && policy.cur == 200);
+    reset(); clamp_driver = true; request(120); drain();
+    clamp_driver = false;
+    request_at(120, now - 1); drain();
+    assert(driver_calls == 2);
+    reset(); clamp_driver = true; request(300); drain();
+    assert(!state.retry_valid); /* never defer OC */
+    reset(); fail_driver = true; request(120); drain();
+    assert(state.driver_errors == 1 && !state.retry_valid);
+    request_at(120, now + 1000000ULL); drain();
+    assert(driver_calls == 2 && policy.cur == 200);
 
     reset(); request(40); stop_in_driver = true; inject_count = 1; drain();
     assert(!state.enabled && driver_calls == 1 && !irq_pending);
@@ -437,13 +481,13 @@ int main(void) {
     nexus_mode_restart(&m);
     assert(m.mode==NEXUS_BALANCED && !m.low_tracking);
 
-    puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
+    puts("PASS: NX06 native upward-clamp retry, NX05 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
+names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_defer_up_retry", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
 code = PREAMBLE + defines + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
