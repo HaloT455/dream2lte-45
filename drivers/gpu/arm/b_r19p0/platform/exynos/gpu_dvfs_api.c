@@ -86,7 +86,7 @@ static int gpu_update_cur_level(struct exynos_context *platform)
 
 int gpu_set_target_clk_vol(int clk, bool pending_is_allowed)
 {
-	int ret = 0, target_clk = 0;
+	int ret = 0, target_clk = 0, level_ret;
 	int prev_clk = 0;
 	struct kbase_device *kbdev = pkbdev;
 	struct exynos_context *platform = (struct exynos_context *) kbdev->platform_context;
@@ -142,9 +142,11 @@ int gpu_set_target_clk_vol(int clk, bool pending_is_allowed)
 #endif
 
 #ifdef CONFIG_MALI_DVFS
-	gpu_control_set_dvfs(kbdev, target_clk);
+	ret = gpu_control_set_dvfs(kbdev, target_clk);
 #endif
-	ret = gpu_update_cur_level(platform);
+	level_ret = gpu_update_cur_level(platform);
+	if (!ret)
+		ret = level_ret;
 
 /* W/A for BS_G3D_PERFORMANCE misspelling on kernel version 4.4 */
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(4, 9, 0))
@@ -152,7 +154,7 @@ int gpu_set_target_clk_vol(int clk, bool pending_is_allowed)
 #endif
 
 /*W/A for BTS Driver as Lassen is using Old BTS Driver*/
-	if (platform->gpu_bts_support) {
+	if (!ret && platform->gpu_bts_support) {
 		if (target_clk >= platform->mo_min_clock)
 			bts_update_scen(BS_G3D_PERFORMANCE, 1);	/* GPU IDQ : 0 (max token) */
 		else
@@ -170,7 +172,7 @@ int gpu_set_target_clk_vol(int clk, bool pending_is_allowed)
 #ifdef CONFIG_MALI_DVFS
 int gpu_set_target_clk_vol_pending(int clk)
 {
-	int ret = 0, target_clk = 0;
+	int ret = 0, target_clk = 0, level_ret;
 	int prev_clk = 0;
 	struct kbase_device *kbdev = pkbdev;
 	struct exynos_context *platform = (struct exynos_context *) kbdev->platform_context;
@@ -193,8 +195,10 @@ int gpu_set_target_clk_vol_pending(int clk)
 	}
 #endif
 
-	gpu_control_set_dvfs(kbdev, target_clk);
-	ret = gpu_update_cur_level(platform);
+	ret = gpu_control_set_dvfs(kbdev, target_clk);
+	level_ret = gpu_update_cur_level(platform);
+	if (!ret)
+		ret = level_ret;
 
 	GPU_LOG(DVFS_INFO, DUMMY, 0u, 0u, "pending clk[%d -> %d], vol[%d (margin : %d)]\n",
 		prev_clk, target_clk, gpu_get_cur_voltage(platform), platform->voltage_margin);

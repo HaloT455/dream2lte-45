@@ -21,6 +21,7 @@
 #include <linux/pm_qos.h>
 #include <linux/pm_domain.h>
 #include <linux/clk.h>
+#include <linux/ratelimit.h>
 
 #include "mali_kbase_platform.h"
 #include "gpu_dvfs_handler.h"
@@ -116,6 +117,13 @@ int gpu_get_cur_clock(struct exynos_context *platform)
 }
 
 #ifdef CONFIG_MALI_DVFS
+#ifdef CONFIG_MALI_PM_QOS
+/* Last successful table vote, not the requested or observed clock.
+ * Existing driver supports one G3D device. Reset with the native QoS reset.
+ */
+static int nx10_qos_clock = -1;
+#endif
+
 static int gpu_set_dvfs_using_calapi(struct exynos_context *platform, int clk)
 {
 	int ret = 0;
@@ -152,7 +160,7 @@ static int gpu_set_dvfs_using_calapi(struct exynos_context *platform, int clk)
 #endif
 #endif
 
-	cal_dfs_set_rate(platform->g3d_cmu_cal_id, clk);
+	ret = cal_dfs_set_rate(platform->g3d_cmu_cal_id, clk);
 
 #ifdef CONFIG_DEBUG_SNAPSHOT_FREQ
 	if (platform->gpu_dss_freq_id)
@@ -164,6 +172,12 @@ static int gpu_set_dvfs_using_calapi(struct exynos_context *platform, int clk)
 #endif
 
 	platform->cur_clock = cal_dfs_get_rate(platform->g3d_cmu_cal_id);
+	/* A successful request does not establish that hardware reached it. */
+	if (!ret && platform->cur_clock != clk)
+		ret = -EIO;
+	if (ret)
+		pr_warn_ratelimited("alice_nx10_gpu: requested=%d observed=%d ret=%d\n",
+			clk, platform->cur_clock, ret);
 
 	GPU_LOG(DVFS_DEBUG, LSI_CLOCK_VALUE, clk, platform->cur_clock,
 		"[id: %x] clock set: %d, clock get: %d\n",
@@ -180,7 +194,9 @@ err:
 int gpu_control_set_dvfs(struct kbase_device *kbdev, int clock)
 {
 	int ret = 0;
-	bool is_up = false;
+#ifdef CONFIG_MALI_PM_QOS
+	bool is_up;
+#endif
 	static int prev_clock = -1;
 	struct exynos_context *platform = (struct exynos_context *) kbdev->platform_context;
 	if (!platform) {
@@ -200,23 +216,35 @@ int gpu_control_set_dvfs(struct kbase_device *kbdev, int clock)
 	}
 #endif
 
-	is_up = prev_clock < clock;
-
 #ifdef CONFIG_MALI_PM_QOS
-	if (is_up)
-		gpu_pm_qos_command(platform, GPU_CONTROL_PM_QOS_SET);
+	/* Pre-vote only when the target requires a higher table vote.
+	 * If a prior downscale failed, its higher vote is still in place.
+	 */
+	if (!platform->is_pm_qos_init)
+		nx10_qos_clock = -1;
+	is_up = nx10_qos_clock < clock;
+	if (is_up && !gpu_pm_qos_command(platform, GPU_CONTROL_PM_QOS_SET))
+		nx10_qos_clock = clock;
 #endif /* CONFIG_MALI_PM_QOS */
 
 	if (platform->g3d_cmu_cal_id)
-		gpu_set_dvfs_using_calapi(platform, clock);
+		ret = gpu_set_dvfs_using_calapi(platform, clock);
+	else
+		ret = -ENODEV;
 
 #ifdef CONFIG_MALI_PM_QOS
-	if (!is_up)	/* is_down */
-		gpu_pm_qos_command(platform, GPU_CONTROL_PM_QOS_SET);
+	/* Never lower the native vote on an unsuccessful transition.
+	 * The next ordinary successful sample can release it; no retry loop.
+	 */
+	if (!is_up && !ret &&
+			!gpu_pm_qos_command(platform, GPU_CONTROL_PM_QOS_SET))
+		nx10_qos_clock = clock;
 #endif /* CONFIG_MALI_PM_QOS */
 
 	gpu_dvfs_update_time_in_state(prev_clock);
-	prev_clock = clock;
+	/* Count only a known readback level, never an unconfirmed request. */
+	prev_clock = gpu_dvfs_get_level(platform->cur_clock) >= 0 ?
+		platform->cur_clock : -1;
 
 	return ret;
 }
@@ -290,6 +318,7 @@ int gpu_control_disable_clock(struct kbase_device *kbdev)
 	gpu_dvfs_update_time_in_state(platform->cur_clock);
 #ifdef CONFIG_MALI_PM_QOS
 	gpu_pm_qos_command(platform, GPU_CONTROL_PM_QOS_RESET);
+	nx10_qos_clock = -1;
 #endif /* CONFIG_MALI_PM_QOS */
 
 	return ret;
