@@ -21,6 +21,8 @@
 #include <linux/pm_qos.h>
 #include <linux/pm_domain.h>
 #include <linux/clk.h>
+#include <linux/ktime.h>
+#include <linux/ratelimit.h>
 
 #include "mali_kbase_platform.h"
 #include "gpu_dvfs_handler.h"
@@ -119,6 +121,8 @@ int gpu_get_cur_clock(struct exynos_context *platform)
 static int gpu_set_dvfs_using_calapi(struct exynos_context *platform, int clk)
 {
 	int ret = 0;
+	int cal_ret, old_clock;
+	u64 start_ns, elapsed_ns;
 
 #ifdef CONFIG_MALI_RT_PM
 	if (platform->exynos_pm_domain)
@@ -152,7 +156,11 @@ static int gpu_set_dvfs_using_calapi(struct exynos_context *platform, int clk)
 #endif
 #endif
 
-	cal_dfs_set_rate(platform->g3d_cmu_cal_id, clk);
+	/* NX09: observe the existing transaction; no frequency/voltage changes. */
+	old_clock = platform->cur_clock;
+	start_ns = ktime_get_ns();
+	cal_ret = cal_dfs_set_rate(platform->g3d_cmu_cal_id, clk);
+	elapsed_ns = ktime_get_ns() - start_ns;
 
 #ifdef CONFIG_DEBUG_SNAPSHOT_FREQ
 	if (platform->gpu_dss_freq_id)
@@ -164,6 +172,12 @@ static int gpu_set_dvfs_using_calapi(struct exynos_context *platform, int clk)
 #endif
 
 	platform->cur_clock = cal_dfs_get_rate(platform->g3d_cmu_cal_id);
+
+	/* Report anomalies only, without changing the vendor control flow. */
+	if (cal_ret || platform->cur_clock != clk || elapsed_ns >= 16000000ULL)
+		pr_warn_ratelimited("alice_nx09_gpu: old=%d requested=%d observed=%d cal_ret=%d set_ns=%llu\n",
+			old_clock, clk, platform->cur_clock, cal_ret,
+			(unsigned long long)elapsed_ns);
 
 	GPU_LOG(DVFS_DEBUG, LSI_CLOCK_VALUE, clk, platform->cur_clock,
 		"[id: %x] clock set: %d, clock get: %d\n",
