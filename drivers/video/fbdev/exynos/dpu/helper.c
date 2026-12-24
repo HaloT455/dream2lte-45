@@ -337,7 +337,7 @@ void decon_create_timeline(struct decon_device *decon, char *name)
 	else if (decon->dt.out_type == DECON_OUT_WB)
 		decon->timeline_max = 0;
 	else if (decon->dt.out_type == DECON_OUT_DP)
-		decon->timeline_max = 1;
+		decon->timeline_max = 0;
 	else
 		decon->timeline_max = 1;
 }
