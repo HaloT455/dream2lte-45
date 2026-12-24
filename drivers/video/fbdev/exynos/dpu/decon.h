@@ -689,6 +689,7 @@ struct decon_win_config {
 		DECON_WIN_STATE_COLOR,
 		DECON_WIN_STATE_BUFFER,
 		DECON_WIN_STATE_UPDATE,
+		DECON_WIN_STATE_CURSOR = 4,
 	} state;
 
 	/* Reusability:This struct is used for IDMA and ODMA */

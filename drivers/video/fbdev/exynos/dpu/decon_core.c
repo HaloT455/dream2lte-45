@@ -2335,6 +2335,7 @@ static int decon_get_active_win_count(struct decon_device *decon,
 
 		case DECON_WIN_STATE_COLOR:
 		case DECON_WIN_STATE_BUFFER:
+		case DECON_WIN_STATE_CURSOR:
 			win_cnt++;
 			break;
 
@@ -2427,6 +2428,9 @@ static int decon_prepare_win_config(struct decon_device *decon,
 				ret = 0;
 				break;
 			case DECON_WIN_STATE_BUFFER:
+			case DECON_WIN_STATE_CURSOR:
+				/* Use the existing synchronized buffer path, not async cursor. */
+				config->state = DECON_WIN_STATE_BUFFER;
 				if (decon_set_win_blocking_mode(decon, i, win_config, regs))
 					break;
 #ifdef CONFIG_SUPPORT_DSU
