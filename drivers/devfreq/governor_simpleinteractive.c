@@ -249,18 +249,26 @@ out:
 static int devfreq_change_freq_task(void *data)
 {
 	struct devfreq *df = data;
+	struct devfreq_simple_interactive_data *gov_data = df->data;
 
-	while (!kthread_should_stop()) {
+	for (;;) {
 		set_current_state(TASK_INTERRUPTIBLE);
+		if (kthread_should_stop())
+			break;
 
-		schedule();
+		/* A timer can expire before we sleep or while updating. */
+		if (!atomic_xchg(&gov_data->freq_update_pending, 0)) {
+			schedule();
+			continue;
+		}
 
-		set_current_state(TASK_RUNNING);
-
+		__set_current_state(TASK_RUNNING);
 		mutex_lock(&df->lock);
-		update_devfreq(df);
+		if (!kthread_should_stop())
+			update_devfreq(df);
 		mutex_unlock(&df->lock);
 	}
+	__set_current_state(TASK_RUNNING);
 
 	return 0;
 }
@@ -270,6 +278,7 @@ static void simple_interactive_timer(unsigned long data)
 {
 	struct devfreq_simple_interactive_data *gov_data = (void *)data;
 
+	atomic_set(&gov_data->freq_update_pending, 1);
 	wake_up_process(gov_data->change_freq_task);
 }
 
@@ -287,12 +296,14 @@ static int devfreq_simple_interactive_register_notifier(struct devfreq *df)
 	if (!data)
 		return -EINVAL;
 
+	atomic_set(&data->freq_update_pending, 0);
+	/* Both notifier blocks are embedded in the caller-owned data. */
 	data->nb.df = df;
 	data->nb.nb.notifier_call = devfreq_simple_interactive_notifier;
 
 	ret = pm_qos_add_notifier(data->pm_qos_class, &data->nb.nb);
 	if (ret < 0)
-		goto err1;
+		return ret;
 
 	if (data->pm_qos_class_max) {
 		data->nb_max.df = df;
@@ -301,7 +312,7 @@ static int devfreq_simple_interactive_register_notifier(struct devfreq *df)
 		ret = pm_qos_add_notifier(data->pm_qos_class_max, &data->nb_max.nb);
 		if (ret < 0) {
 			pm_qos_remove_notifier(data->pm_qos_class, &data->nb.nb);
-			goto err2;
+			return ret;
 		}
 	}
 
@@ -330,7 +341,7 @@ static int devfreq_simple_interactive_register_notifier(struct devfreq *df)
 		if (data->pm_qos_class_max)
 			pm_qos_remove_notifier(data->pm_qos_class_max, &data->nb_max.nb);
 
-		goto err2;
+		return ret;
 	}
 
 #ifdef CONFIG_EXYNOS_WD_DVFS
@@ -347,14 +358,6 @@ static int devfreq_simple_interactive_register_notifier(struct devfreq *df)
 #endif
 
 	return 0;
-
-err2:
-	kfree((void *)&data->nb_max.nb);
-
-err1:
-	kfree((void *)&data->nb.nb);
-
-	return ret;
 }
 
 static int devfreq_simple_interactive_unregister_notifier(struct devfreq *df)

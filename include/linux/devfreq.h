@@ -18,6 +18,7 @@
 #include <linux/pm_opp.h>
 #include <linux/kthread.h>
 #include <linux/timer.h>
+#include <linux/atomic.h>
 
 #define DEVFREQ_NAME_LEN 16
 
@@ -337,6 +338,7 @@ struct devfreq_simple_interactive_data {
 	struct timer_list freq_timer;
 	struct timer_list freq_slack_timer;
 	struct task_struct *change_freq_task;
+	atomic_t freq_update_pending;
 	int pm_qos_class;
 	int pm_qos_class_max;
 	struct devfreq_notifier_block nb;
