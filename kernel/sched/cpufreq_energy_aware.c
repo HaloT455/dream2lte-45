@@ -25,6 +25,7 @@
 #include <linux/hrtimer.h>
 #include <linux/timekeeping.h>
 #include <linux/alice_nexus_modes.h>
+#include <linux/battery_saver.h>
 
 #include "sched.h"
 #include "energy_aware_model.h"
@@ -46,6 +47,7 @@ MODULE_PARM_DESC(allow_oc, "Allow estimated overclock OPPs in EGO selection");
 #define EAGOV_MARGIN 12U
 #define EAGOV_DOWN_NS 8000000ULL
 #define EAGOV_OC_MARGIN 35U
+#define EAGOV_MAX_UP_STEPS 5U
 
 struct eagov_policy {
 	struct cpufreq_policy *policy;
@@ -182,8 +184,10 @@ static void eagov_qos_range(struct eagov_policy *ea, unsigned int *low,
 /* Preserve thermal and QoS ceilings; never create an unsupported OPP. */
 static unsigned int eagov_limit_oc(struct eagov_policy *ea, unsigned int high)
 {
-	if (!READ_ONCE(eagov_allow_oc) &&
-	    !(READ_ONCE(eagov_auto_oc) && ea->oc_active) && ea->nr_native_states)
+	if (ea->nr_native_states &&
+	    (is_battery_saver_on() ||
+	     (!READ_ONCE(eagov_allow_oc) &&
+	      !(READ_ONCE(eagov_auto_oc) && ea->oc_active))))
 		return min(high, max(ea->policy->min,
 			ea->model.states[ea->nr_native_states - 1].frequency));
 	return high;
@@ -202,7 +206,8 @@ static void eagov_update_auto_oc(struct eagov_policy *ea, u64 time,
 	native = &ea->model.states[ea->nr_native_states - 1];
 	fresh = !ea->last_scan || ((s64)(time - ea->last_scan) >= 0 &&
 		time - ea->last_scan <= 30000000ULL);
-	eligible = READ_ONCE(eagov_auto_oc) && high > native->frequency;
+	eligible = !is_battery_saver_on() && READ_ONCE(eagov_auto_oc) &&
+		high > native->frequency;
 	if (nexus_budget_step(&ea->oc_budget, now, eligible, fresh, peak,
 			      native->capacity)) {
 		ea->oc_entries++;
@@ -228,7 +233,7 @@ static void eagov_revalidate_target(struct eagov_policy *ea, u64 now)
 	unsigned int low, high, state = ea->target_state;
 
 	eagov_qos_range(ea, &low, &high);
-	if (!READ_ONCE(eagov_auto_oc) ||
+	if (is_battery_saver_on() || !READ_ONCE(eagov_auto_oc) ||
 	    high <= ea->model.states[ea->nr_native_states - 1].frequency)
 		nexus_budget_reset(&ea->oc_budget, now);
 	else
@@ -703,6 +708,34 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 	raw_spin_unlock(&ea->lock);
 }
 
+/*
+ * Limit ordinary rises to five real model OPP intervals per driver call.
+ * Do not defer a QoS floor, urgent/high demand, unknown hardware state,
+ * or any down-transition. The worker retains the final modeled target.
+ */
+static unsigned int eagov_transition_state(struct eagov_policy *ea,
+			unsigned int state, unsigned int previous)
+{
+	unsigned int low, high, intermediate;
+
+	if (previous == EAGOV_NO_STATE || previous >= state ||
+	    state - previous <= EAGOV_MAX_UP_STEPS ||
+	    ea->modes.mode == NEXUS_ENERGY_AWARE ||
+	    ea->modes.mode == NEXUS_PERFORMANCE_BURST ||
+	    READ_ONCE(ea->policy->cur) != ea->model.states[previous].frequency ||
+	    (u64)ea->last_peak * 100 >=
+	    (u64)ea->model.states[ea->nr_native_states - 1].capacity * 80)
+		return state;
+
+	intermediate = previous + EAGOV_MAX_UP_STEPS;
+	eagov_qos_range(ea, &low, &high);
+	if (ea->model.states[intermediate].frequency < low ||
+	    ea->model.states[intermediate].frequency > high)
+		return state;
+
+	return intermediate;
+}
+
 /* The sleeping Exynos driver applies the OPP selected by EGO Energy Aware. */
 static void eagov_work(struct kthread_work *work)
 {
@@ -722,8 +755,9 @@ static void eagov_work(struct kthread_work *work)
 			raw_spin_unlock_irqrestore(&ea->lock, flags);
 			break;
 		}
-		frequency = ea->model.states[state].frequency;
 		previous = ea->applied_state;
+		state = eagov_transition_state(ea, state, previous);
+		frequency = ea->model.states[state].frequency;
 		raw_spin_unlock_irqrestore(&ea->lock, flags);
 
 		ret = __cpufreq_driver_target(ea->policy, frequency,

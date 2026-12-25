@@ -600,4 +600,12 @@ if SEC_SIPC_HIGGS_MODEM_IF
 source "drivers/misc/modem_5g/Kconfig"
 endif
 
+config BATTERY_SAVER
+	bool "Screen-aware battery saver policy"
+	default y
+	help
+	  Independent manual and primary-panel screen-off requests suppress
+	  optional performance boosts. Does not change thermal, native
+	  frequency tables, wakeup sources or mandatory hardware QoS.
+
 endmenu

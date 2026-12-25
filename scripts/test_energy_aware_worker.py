@@ -49,6 +49,8 @@ static int hrtimer_try_to_cancel(struct hrtimer *t) {
 #define TICK_NSEC 4000000ULL
 #define READ_ONCE(x) (x)
 static bool eagov_allow_oc, eagov_auto_oc;
+static bool mock_battery_saver;
+static bool is_battery_saver_on(void) { return mock_battery_saver; }
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define min(a, b) ((a) < (b) ? (a) : (b))
@@ -130,6 +132,7 @@ static void reset(void) {
     qos_min = 0; qos_max = 300;
     state.model = (struct eagov_energy_model){states, 3, 0, 0, 0};
     state.nr_native_states = 2;
+    mock_battery_saver = false;
     eagov_allow_oc = true;
     eagov_auto_oc = false;
     state.target_state = state.applied_state = EAGOV_NO_STATE;
@@ -437,13 +440,67 @@ int main(void) {
     nexus_mode_restart(&m);
     assert(m.mode==NEXUS_BALANCED && !m.low_tracking);
 
+    /* Saver suppresses new automatic OC even with sustained demand. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    mock_battery_saver = true;
+    request(200); drain(); request_at(200, now + NEXUS_DEMAND_NS); drain();
+    assert(!state.oc_active && state.oc_entries == 0 && last_applied <= 200);
+    mock_battery_saver = false;
+    for (unsigned int i = 0; i < 10 && !state.oc_active; i++) {
+        request(200); drain();
+    }
+    assert(state.oc_active && last_applied == 300);
+    mock_battery_saver = true;
+    request(200); drain(); assert(!state.oc_active && last_applied <= 200);
+
+    /* A queued OC target is revalidated even without another util callback. */
+    reset(); eagov_allow_oc = false; eagov_auto_oc = true;
+    request(200); drain(); request_at(200, now + NEXUS_DEMAND_NS);
+    assert(state.oc_active && irq_pending);
+    mock_battery_saver = true;
+    drain(); assert(!state.oc_active && last_applied <= 200);
+
+    /* Model the real A53/M2 count; ordinary worker replay keeps final OPP. */
+    reset();
+    struct eagov_energy_state ramp[17];
+    for (unsigned int i = 0; i < 17; i++)
+        ramp[i] = (struct eagov_energy_state){100*(i+1),100*(i+1),100*(i+1),10};
+    state.model.states = ramp;
+    state.model.nr_states = 17;
+    state.nr_native_states = 13;
+    policy.max = 1700; qos_max = 1700;
+    state.last_peak = 20;
+    for (unsigned int prev = 0; prev < 17; prev++) {
+        policy.cur = ramp[prev].frequency;
+        for (unsigned int target = 0; target < 17; target++) {
+            unsigned int want = target > prev + 5 ? prev + 5 : target;
+            assert(eagov_transition_state(&state, target, prev) == want);
+        }
+    }
+    policy.cur = 100;
+    assert(eagov_transition_state(&state, 16, 0) == 5);
+    assert(eagov_transition_state(&state, 16, EAGOV_NO_STATE) == 16);
+    qos_min = 900;
+    assert(eagov_transition_state(&state, 16, 0) == 16);
+    qos_min = 0; state.last_peak = 1300;
+    assert(eagov_transition_state(&state, 16, 0) == 16);
+    state.last_peak = 20; state.modes.mode = NEXUS_ENERGY_AWARE;
+    assert(eagov_transition_state(&state, 16, 0) == 16);
+    state.modes.mode = NEXUS_BALANCED;
+    state.target_state = 16; state.applied_state = 0; state.queued = true;
+    irq_pending = true;
+    drain();
+    assert(driver_calls == 4 && last_applied == 1700 && state.applied_state == 16);
+    assert(eagov_transition_state(&state, 3, 16) == 3);
+
+    puts("PASS: NX12 saver OC gate, stale queued grant and five-step rise/urgent/down/QoS regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
+names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_transition_state", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
 code = PREAMBLE + defines + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:

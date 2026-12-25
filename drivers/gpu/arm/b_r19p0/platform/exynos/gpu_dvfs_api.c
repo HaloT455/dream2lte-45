@@ -15,6 +15,7 @@
  * DVFS
  */
 
+#include <linux/battery_saver.h>
 #include <mali_kbase.h>
 #include <soc/samsung/bts.h>
 #ifdef CONFIG_EXYNOS_ASV
@@ -223,6 +224,9 @@ int gpu_dvfs_boost_lock(gpu_dvfs_boost_command boost_command)
 
 	switch (boost_command) {
 	case GPU_DVFS_BOOST_SET:
+		/* Suppress new optional boosts; never suppress UNSET. */
+		if (is_battery_saver_on())
+			break;
 		platform->boost_is_enabled = true;
 		if (platform->boost_gpu_min_lock)
 			gpu_dvfs_clock_lock(GPU_DVFS_MIN_LOCK, BOOST_LOCK, platform->boost_gpu_min_lock);

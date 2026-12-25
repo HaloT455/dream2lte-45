@@ -9,6 +9,7 @@
  * published by the Free Software Foundation.
 */
 
+#include <linux/battery_saver.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
@@ -573,6 +574,7 @@ int cmu_dpu_dump(void)
 static int decon_enable(struct decon_device *decon)
 {
 	int ret = 0;
+	bool panel_ready = true;
 	struct decon_param p;
 	struct decon_mode_info psr;
 
@@ -590,8 +592,10 @@ static int decon_enable(struct decon_device *decon)
 	if (decon->state == DECON_STATE_ON) {
 #ifdef CONFIG_SUPPORT_DOZE
 		if (decon->dt.out_type == DECON_OUT_DSI) {
-			if (v4l2_subdev_call(decon->out_sd[0], video, s_stream, 1))
+			if (v4l2_subdev_call(decon->out_sd[0], video, s_stream, 1)) {
+				panel_ready = false;
 				decon_err("DECON:ERR:%s:failed to dsim enable\n", __func__);
+			}
 		}
 #endif
 		decon_warn("decon%d already enabled\n", decon->id);
@@ -680,6 +684,10 @@ static int decon_enable(struct decon_device *decon)
 	decon_reg_set_int(decon->id, &psr, 1);
 
 err:
+	/* Only the successful primary internal-panel transition owns this flag. */
+	if (!ret && panel_ready && !decon->id && decon->dt.out_type == DECON_OUT_DSI &&
+	    decon->state == DECON_STATE_ON)
+		battery_saver_set_screen_off(false);
 	mutex_unlock(&decon->lock);
 	decon_info("- %s : %d\n", __func__, decon->id);
 	return ret;
@@ -791,6 +799,10 @@ static int decon_disable(struct decon_device *decon)
 
 	decon->state = DECON_STATE_OFF;
 err:
+	/* Only the successful primary internal-panel transition owns this flag. */
+	if (!ret && !decon->id && decon->dt.out_type == DECON_OUT_DSI &&
+	    decon->state == DECON_STATE_OFF)
+		battery_saver_set_screen_off(true);
 	mutex_unlock(&decon->lock);
 
 	decon_info("- %s : %d\n", __func__, decon->id);
@@ -2726,6 +2738,10 @@ int decon_set_doze(struct decon_device *decon)
 	decon_reg_set_int(decon->id, &psr, 1);
 
 err:
+	/* Only the successful primary internal-panel transition owns this flag. */
+	if (!ret && !decon->id && decon->dt.out_type == DECON_OUT_DSI &&
+	    decon->state == DECON_STATE_ON)
+		battery_saver_set_screen_off(true);
 	mutex_unlock(&decon->lock);
 	decon_info("- %s : %d\n", __func__, decon->id);
 	return ret;
@@ -2811,6 +2827,10 @@ int decon_set_doze_suspend(struct decon_device *decon)
 
 	decon->state = DECON_STATE_OFF;
 err:
+	/* Only the successful primary internal-panel transition owns this flag. */
+	if (!ret && !decon->id && decon->dt.out_type == DECON_OUT_DSI &&
+	    decon->state == DECON_STATE_OFF)
+		battery_saver_set_screen_off(true);
 	mutex_unlock(&decon->lock);
 	decon_info("- %s : %d\n", __func__, decon->id);
 	return ret;
