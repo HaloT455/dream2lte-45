@@ -74,3 +74,12 @@ obj-$(CONFIG_GPU_TRACEPOINTS) += gpu-traces.o
 obj-$(CONFIG_TRACEPOINT_BENCHMARK) += trace_benchmark.o
 
 libftrace-y := ftrace.o
+
+# ALICE NX12 compact: size optimization only for reporting/control objects.
+# Keep kernel-wide optimization, feature configuration and hardware paths unchanged.
+CFLAGS_trace_output.o += -Os
+CFLAGS_trace_stat.o += -Os
+CFLAGS_trace_events.o += -Os
+CFLAGS_trace_events_filter.o += -Os
+CFLAGS_trace_events_trigger.o += -Os
+CFLAGS_trace_seq.o += -Os

@@ -33,3 +33,9 @@ proc-$(CONFIG_PROC_VMCORE)	+= vmcore.o
 proc-$(CONFIG_PRINTK)	+= kmsg.o
 proc-$(CONFIG_PROC_PAGE_MONITOR)	+= page.o
 proc-$(CONFIG_PROC_AVC) += proc_avc.o
+
+# ALICE NX12 compact: size optimization only for reporting/control objects.
+# Keep kernel-wide optimization, feature configuration and hardware paths unchanged.
+CFLAGS_base.o += -Os
+CFLAGS_task_mmu.o += -Os
+CFLAGS_proc_sysctl.o += -Os
