@@ -47,8 +47,7 @@ MODULE_PARM_DESC(allow_oc, "Allow estimated overclock OPPs in EGO selection");
 #define EAGOV_MARGIN 12U
 #define EAGOV_DOWN_NS 8000000ULL
 #define EAGOV_OC_MARGIN 35U
-#define EAGOV_MAX_UP_STEPS 5U
-#define EAGOV_ECO_UP_STEPS 3U
+#define EAGOV_RAMP_NS 2000000ULL
 
 struct eagov_policy {
 	struct cpufreq_policy *policy;
@@ -69,6 +68,8 @@ struct eagov_policy {
 	unsigned int applied_state;
 	u64 last_scan;
 	u64 last_freq_update;
+	u64 ramp_started_ns;
+	unsigned int ramp_goal;
 	struct nexus_budget oc_budget;
 	struct nexus_modes modes;
 	struct hrtimer oc_timer;
@@ -719,35 +720,39 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 }
 
 /*
- * Restore NX14's five-OPP ordinary rise outside saver Eco mode.
- * Retain three OPP intervals only in low-demand saver Eco mode. This
- * avoids stretching normal foreground ramps into extra driver work.
- * Do not defer a QoS floor, urgent/high demand, unknown hardware state,
- * or any down-transition. Bypass staging if the intermediate OPP cannot
- * serve the latest raw demand. The worker retains the final modeled target.
+ * Traverse adjacent existing model OPPs for ordinary demand, in either
+ * direction. No sleeps or invented OPP entries. Bound the staging window
+ * across worker requeues to 2 ms, not a dwell at every frequency.
+ * Urgent demand, QoS changes, a revoked OC lease, and unknown hardware
+ * state go directly to the revalidated final target.
  */
 static unsigned int eagov_transition_state(struct eagov_policy *ea,
 			unsigned int state, unsigned int previous)
 {
 	unsigned int low, high, intermediate;
-	unsigned int steps = EAGOV_MAX_UP_STEPS;
+	u64 now = ktime_get_ns();
 
-	if (ea->modes.mode == NEXUS_ECO && is_battery_saver_on() &&
-	    (u64)ea->last_peak * 4 <=
-	    ea->model.states[ea->nr_native_states - 1].capacity)
-		steps = EAGOV_ECO_UP_STEPS;
+	if (ea->ramp_goal != state || now < ea->ramp_started_ns) {
+		ea->ramp_goal = state;
+		ea->ramp_started_ns = now;
+	}
 
-	if (previous == EAGOV_NO_STATE || previous >= state ||
-	    state - previous <= steps ||
+	if (previous == EAGOV_NO_STATE || previous == state ||
 	    ea->modes.mode == NEXUS_ENERGY_AWARE ||
 	    ea->modes.mode == NEXUS_PERFORMANCE_BURST ||
 	    READ_ONCE(ea->policy->cur) != ea->model.states[previous].frequency ||
+	    now - ea->ramp_started_ns >= EAGOV_RAMP_NS ||
 	    (u64)ea->last_peak * 100 >=
 	    (u64)ea->model.states[ea->nr_native_states - 1].capacity * 80)
 		return state;
 
-	intermediate = previous + steps;
 	eagov_qos_range(ea, &low, &high);
+	high = eagov_limit_oc(ea, high);
+	if (ea->model.states[previous].frequency < low ||
+	    ea->model.states[previous].frequency > high)
+		return state;
+
+	intermediate = previous < state ? previous + 1 : previous - 1;
 	if (ea->model.states[intermediate].frequency < low ||
 	    ea->model.states[intermediate].frequency > high ||
 	    ea->model.states[intermediate].capacity < ea->last_peak)
@@ -771,6 +776,7 @@ static void eagov_work(struct kthread_work *work)
 			eagov_revalidate_target(ea, ktime_get_ns());
 		state = ea->target_state;
 		if (!ea->enabled || state == EAGOV_NO_STATE) {
+			ea->ramp_goal = EAGOV_NO_STATE;
 			ea->queued = false;
 			raw_spin_unlock_irqrestore(&ea->lock, flags);
 			break;
@@ -796,6 +802,7 @@ static void eagov_work(struct kthread_work *work)
 		if (ea->enabled)
 			eagov_revalidate_target(ea, ktime_get_ns());
 		if (ret || !ea->enabled || ea->target_state == state) {
+			ea->ramp_goal = EAGOV_NO_STATE;
 			ea->queued = false;
 			raw_spin_unlock_irqrestore(&ea->lock, flags);
 			break;
@@ -1125,6 +1132,8 @@ static int eagov_start(struct cpufreq_policy *policy)
 	ea->power_delta = 0;
 	ea->last_scan = 0;
 	ea->last_freq_update = 0;
+	ea->ramp_goal = EAGOV_NO_STATE;
+	ea->ramp_started_ns = 0;
 	nexus_budget_reset(&ea->oc_budget, ktime_get_ns());
 	ea->oc_entries = 0;
 	ea->oc_active = false;

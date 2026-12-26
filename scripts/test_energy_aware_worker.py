@@ -73,7 +73,8 @@ struct eagov_policy {
     struct kthread_worker worker;
     unsigned int target_state, applied_state, org_freq, eng_freq;
     unsigned int nr_native_states, last_peak, last_low, last_high;
-    u64 last_scan, last_freq_update;
+    u64 last_scan, last_freq_update, ramp_started_ns;
+    unsigned int ramp_goal;
     struct nexus_budget oc_budget;
     struct nexus_modes modes;
     struct hrtimer oc_timer;
@@ -96,7 +97,8 @@ static struct eagov_energy_state states[] = {
 };
 static bool irq_pending, work_pending, fail_driver, clamp_driver, stop_in_driver;
 static unsigned int irq_calls, driver_calls, last_applied, inject_count;
-static u64 now;
+static u64 now, mock_driver_ns;
+static unsigned int applied_log[128], applied_count;
 static u64 ktime_get_ns(void) { return now; }
 static void request(unsigned int util);
 #define raw_spin_lock_irqsave(lock, flags) do { (flags) = 0; assert(!*(lock)); *(lock) = 1; } while (0)
@@ -119,6 +121,8 @@ static int __cpufreq_driver_target(struct cpufreq_policy *p, unsigned int freq, 
     if (fail_driver) { fail_driver = false; return -5; }
     p->cur = clamp_driver ? 150 : freq;
     last_applied = p->cur;
+    if (applied_count < 128) applied_log[applied_count++] = p->cur;
+    now += mock_driver_ns;
     return 0;
 }
 '''
@@ -135,11 +139,12 @@ static void reset(void) {
     mock_battery_saver = false;
     eagov_allow_oc = true;
     eagov_auto_oc = false;
-    state.target_state = state.applied_state = EAGOV_NO_STATE;
+    state.target_state = state.applied_state = state.ramp_goal = EAGOV_NO_STATE;
     state.enabled = true;
     state.modes.mode = NEXUS_BALANCED;
     irq_pending = work_pending = fail_driver = clamp_driver = stop_in_driver = false;
-    irq_calls = driver_calls = last_applied = inject_count = 0;
+    irq_calls = driver_calls = last_applied = inject_count = applied_count = 0;
+    mock_driver_ns = 0;
     timer_callback_running = false;
     now = 1;
     nexus_budget_reset(&state.oc_budget, now);
@@ -486,77 +491,76 @@ int main(void) {
     mock_battery_saver = true;
     drain(); assert(!state.oc_active && last_applied <= 200);
 
-    /* Model the real A53/M2 count; ordinary worker replay keeps final OPP. */
+    /* All pairs in the 17-OPP model, normal demand, adjacent up/down. */
     reset();
     struct eagov_energy_state ramp[17];
     for (unsigned int i = 0; i < 17; i++)
         ramp[i] = (struct eagov_energy_state){100*(i+1),100*(i+1),100*(i+1),10};
     state.model.states = ramp;
     state.model.nr_states = 17;
-    state.nr_native_states = 13;
+    state.nr_native_states = 17;
     policy.max = 1700; qos_max = 1700;
     state.last_peak = 20;
     for (unsigned int prev = 0; prev < 17; prev++) {
         policy.cur = ramp[prev].frequency;
         for (unsigned int target = 0; target < 17; target++) {
-            unsigned int want = target > prev + 5 ? prev + 5 : target;
+            unsigned int want = target > prev ? prev + 1 :
+                                target < prev ? prev - 1 : target;
             assert(eagov_transition_state(&state, target, prev) == want);
         }
     }
     policy.cur = 100;
-    assert(eagov_transition_state(&state, 16, 0) == 5);
+    assert(eagov_transition_state(&state, 16, 0) == 1);
     assert(eagov_transition_state(&state, 16, EAGOV_NO_STATE) == 16);
     qos_min = 900;
     assert(eagov_transition_state(&state, 16, 0) == 16);
     qos_min = 0;
-    state.last_peak = 600;
-    assert(eagov_transition_state(&state, 16, 0) == 5);
-    state.last_peak = 601; /* intermediate capacity insufficient */
+    state.last_peak = 200;
+    assert(eagov_transition_state(&state, 16, 0) == 1);
+    state.last_peak = 201; /* intermediate cannot serve raw demand */
     assert(eagov_transition_state(&state, 16, 0) == 16);
-    /* Screen-on Eco retains the responsive ramp; saver Eco preserves NX15. */
     state.last_peak = 20;
-    state.modes.mode = NEXUS_ECO;
-    assert(eagov_transition_state(&state, 16, 0) == 5);
-    mock_battery_saver = true;
-    for (unsigned int prev = 0; prev < 17; prev++) {
-        policy.cur = ramp[prev].frequency;
-        for (unsigned int target = 0; target < 17; target++) {
-            unsigned int want = target > prev + 3 ? prev + 3 : target;
-            assert(eagov_transition_state(&state, target, prev) == want);
-        }
-    }
-    policy.cur = 100;
-    state.last_peak = 326; /* stale Eco with new raw demand > native / 4 */
-    assert(eagov_transition_state(&state, 16, 0) == 5);
-    state.last_peak = 20;
-    state.modes.mode = NEXUS_BALANCED;
-    assert(eagov_transition_state(&state, 16, 0) == 5);
-    mock_battery_saver = false;
-    state.last_peak = 1300;
-    assert(eagov_transition_state(&state, 16, 0) == 16);
-    state.last_peak = 20; state.modes.mode = NEXUS_ENERGY_AWARE;
+    state.modes.mode = NEXUS_ENERGY_AWARE;
     assert(eagov_transition_state(&state, 16, 0) == 16);
     state.modes.mode = NEXUS_PERFORMANCE_BURST;
     assert(eagov_transition_state(&state, 16, 0) == 16);
     state.modes.mode = NEXUS_BALANCED;
+    /* No artificial dwell: a zero-latency mock reaches all intermediate OPPs. */
+    state.ramp_goal = EAGOV_NO_STATE;
     state.target_state = 16; state.applied_state = 0; state.queued = true;
     irq_pending = true;
     drain();
-    assert(driver_calls == 4 && last_applied == 1700 && state.applied_state == 16);
-    assert(eagov_transition_state(&state, 3, 16) == 3);
-    /* Same model and target in saver Eco: three-step path still progresses. */
-    state.modes.mode = NEXUS_ECO;
-    mock_battery_saver = true;
-    eagov_auto_oc = false;
-    eagov_allow_oc = true;
-    state.nr_native_states = 17;
-    policy.cur = 100; state.target_state = 16; state.applied_state = 0;
-    state.queued = true; irq_pending = true; driver_calls = 0;
+    assert(driver_calls == 16 && last_applied == 1700 && state.applied_state == 16);
+    assert(applied_count == 16);
+    for (unsigned int i = 0; i < 16; i++) assert(applied_log[i] == (i + 2) * 100);
+    state.target_state = 0; state.queued = true; irq_pending = true;
+    driver_calls = applied_count = 0;
     drain();
-    assert(driver_calls == 6 && last_applied == 1700 && state.applied_state == 16);
+    assert(driver_calls == 16 && last_applied == 100 && state.applied_state == 0);
+    for (unsigned int i = 0; i < 16; i++) assert(applied_log[i] == (16 - i) * 100);
+    /* 1 ms per mock call: deadline spans requeues, then finishes directly. */
+    mock_driver_ns = 1000000ULL;
+    state.target_state = 16; state.queued = true; irq_pending = true;
+    driver_calls = applied_count = 0;
+    drain();
+    assert(driver_calls == 3 && applied_log[0] == 200 &&
+           applied_log[1] == 300 && applied_log[2] == 1700);
+    assert(state.ramp_goal == EAGOV_NO_STATE);
+    /* Current above thermal cap or revoked OC: immediate down-clamp. */
+    qos_max = 900;
+    assert(eagov_transition_state(&state, 8, 16) == 8);
+    qos_max = 1700; state.nr_native_states = 13;
+    mock_battery_saver = true;
+    assert(eagov_transition_state(&state, 12, 16) == 12);
+    mock_battery_saver = false;
+    state.nr_native_states = 17; state.ramp_goal = EAGOV_NO_STATE;
+    policy.cur = 100;
+    assert(eagov_transition_state(&state, 16, 0) == 1);
+    now += EAGOV_RAMP_NS;
+    assert(eagov_transition_state(&state, 16, 0) == 16);
 
     puts("PASS: NX13 saver-only ECO pacing and unmodified fast paths");
-    puts("PASS: NX12 saver OC gate, stale queued grant and adaptive 5/3-step rise/urgent/down/QoS regressions");
+    puts("PASS: NX12 saver OC gate, stale queued grant and adjacent OPP ramps, 2ms budget, urgent/thermal/QoS/OC bypass regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
