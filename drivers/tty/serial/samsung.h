@@ -106,6 +106,9 @@ struct s3c24xx_uart_port {
 
 	unsigned int			uart_logging;
 	struct uart_local_buf		uart_local_buf;
+	/* Bluetooth UART SICD flow-control snapshot, protected by port.lock. */
+	unsigned int			bt_sicd_flow;
+	bool				bt_sicd_flow_valid;
 };
 
 /* conversion functions */

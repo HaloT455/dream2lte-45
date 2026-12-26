@@ -983,6 +983,8 @@ static int s3c64xx_serial_startup(struct uart_port *port)
 				s3c2410_serial_wake_peer[port->line];
 
 	spin_lock_irqsave(&port->lock, flags);
+	if (port->line == BLUETOOTH_UART_PORT_LINE)
+		ourport->bt_sicd_flow_valid = false;
 	wr_regl(port, S3C64XX_UINTM, 0xf);
 	spin_unlock_irqrestore(&port->lock, flags);
 
@@ -1927,6 +1929,29 @@ static const struct file_operations proc_fops_btlog = {
 
 
 #ifdef CONFIG_CPU_IDLE
+/* Bluetooth boot/firmware transport may deliberately use manual RTS/CTS.
+ * SICD must not silently replace that termios configuration with AFC.
+ * Called with port.lock held. Keep the first snapshot until matching exit.
+ * No register bits other than AFC and RTS are restored.
+ */
+static unsigned int s3c24xx_bt_sicd_umcon(struct s3c24xx_uart_port *ourport,
+			unsigned int umcon, bool entering)
+{
+	const unsigned int mask = S3C2410_UMCOM_AFC | S3C2410_UMCOM_RTS_LOW;
+
+	if (entering) {
+		if (!ourport->bt_sicd_flow_valid) {
+			ourport->bt_sicd_flow = umcon & mask;
+			ourport->bt_sicd_flow_valid = true;
+		}
+		return umcon & ~mask;
+	}
+	if (!ourport->bt_sicd_flow_valid)
+		return umcon;
+	ourport->bt_sicd_flow_valid = false;
+	return (umcon & ~mask) | ourport->bt_sicd_flow;
+}
+
 static int s3c24xx_serial_notifier(struct notifier_block *self,
 				unsigned long cmd, void *v)
 {
@@ -1951,14 +1976,23 @@ static int s3c24xx_serial_notifier(struct notifier_block *self,
 			if (is_factory_port(port))
 				continue;
 
-			if (port->state->pm_state == UART_PM_STATE_OFF)
+			if (!port->state || port->state->pm_state == UART_PM_STATE_OFF) {
+				if (port->line == BLUETOOTH_UART_PORT_LINE) {
+					spin_lock_irqsave(&port->lock, flags);
+					ourport->bt_sicd_flow_valid = false;
+					spin_unlock_irqrestore(&port->lock, flags);
+				}
 				continue;
+			}
 
 			spin_lock_irqsave(&port->lock, flags);
 
 			/* disable auto flow control & set nRTS for High */
 			umcon = rd_regl(port, S3C2410_UMCON);
-			umcon &= ~(S3C2410_UMCOM_AFC | S3C2410_UMCOM_RTS_LOW);
+			if (port->line == BLUETOOTH_UART_PORT_LINE)
+				umcon = s3c24xx_bt_sicd_umcon(ourport, umcon, true);
+			else
+				umcon &= ~(S3C2410_UMCOM_AFC | S3C2410_UMCOM_RTS_LOW);
 			wr_regl(port, S3C2410_UMCON, umcon);
 
 			spin_unlock_irqrestore(&port->lock, flags);
@@ -1988,14 +2022,23 @@ static int s3c24xx_serial_notifier(struct notifier_block *self,
 			if (is_factory_port(port))
 				continue;
 
-			if (port->state->pm_state == UART_PM_STATE_OFF)
+			if (!port->state || port->state->pm_state == UART_PM_STATE_OFF) {
+				if (port->line == BLUETOOTH_UART_PORT_LINE) {
+					spin_lock_irqsave(&port->lock, flags);
+					ourport->bt_sicd_flow_valid = false;
+					spin_unlock_irqrestore(&port->lock, flags);
+				}
 				continue;
+			}
 
 			spin_lock_irqsave(&port->lock, flags);
 
-			/* enable auto flow control */
+			/* Restore Bluetooth flow settings; keep the other UARTs' policy. */
 			umcon = rd_regl(port, S3C2410_UMCON);
-			umcon |= S3C2410_UMCOM_AFC;
+			if (port->line == BLUETOOTH_UART_PORT_LINE)
+				umcon = s3c24xx_bt_sicd_umcon(ourport, umcon, false);
+			else
+				umcon |= S3C2410_UMCOM_AFC;
 			wr_regl(port, S3C2410_UMCON, umcon);
 
 			spin_unlock_irqrestore(&port->lock, flags);
