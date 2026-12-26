@@ -47,7 +47,7 @@ MODULE_PARM_DESC(allow_oc, "Allow estimated overclock OPPs in EGO selection");
 #define EAGOV_MARGIN 12U
 #define EAGOV_DOWN_NS 8000000ULL
 #define EAGOV_OC_MARGIN 35U
-#define EAGOV_MAX_UP_STEPS 5U
+#define EAGOV_MAX_UP_STEPS 3U
 
 struct eagov_policy {
 	struct cpufreq_policy *policy;
@@ -718,9 +718,10 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 }
 
 /*
- * Limit ordinary rises to five real model OPP intervals per driver call.
+ * Limit ordinary rises to three real model OPP intervals per driver call.
  * Do not defer a QoS floor, urgent/high demand, unknown hardware state,
- * or any down-transition. The worker retains the final modeled target.
+ * or any down-transition. Bypass staging if the intermediate OPP cannot
+ * serve the latest raw demand. The worker retains the final modeled target.
  */
 static unsigned int eagov_transition_state(struct eagov_policy *ea,
 			unsigned int state, unsigned int previous)
@@ -739,7 +740,8 @@ static unsigned int eagov_transition_state(struct eagov_policy *ea,
 	intermediate = previous + EAGOV_MAX_UP_STEPS;
 	eagov_qos_range(ea, &low, &high);
 	if (ea->model.states[intermediate].frequency < low ||
-	    ea->model.states[intermediate].frequency > high)
+	    ea->model.states[intermediate].frequency > high ||
+	    ea->model.states[intermediate].capacity < ea->last_peak)
 		return state;
 
 	return intermediate;

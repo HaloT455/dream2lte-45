@@ -1,17 +1,18 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * NEXUS adaptive OC permission budget. Charge a whole granted interval
- * up front, refill only while inactive at <= 1/3 wall time. This models
+ * up front, refill only while inactive at <= 1/4 wall time. This models
  * residency, NOT measured power or temperature. Caller serializes state.
  */
 #ifndef ALICE_NEXUS_BUDGET_H
 #define ALICE_NEXUS_BUDGET_H
 
 #define NEXUS_MS 1000000ULL
-#define NEXUS_MAX_NS (60 * NEXUS_MS)
+#define NEXUS_MAX_NS (48 * NEXUS_MS)
 #define NEXUS_MIN_NS (12 * NEXUS_MS)
 #define NEXUS_DEMAND_NS (2 * NEXUS_MS)
-#define NEXUS_REFILL_NS (3 * NEXUS_MAX_NS)
+#define NEXUS_REFILL_DIV 4U
+#define NEXUS_REFILL_NS (NEXUS_REFILL_DIV * NEXUS_MAX_NS)
 
 struct nexus_budget {
 	u64 credit, accounted, deadline, demand;
@@ -63,7 +64,7 @@ static inline bool nexus_budget_step(struct nexus_budget *b, u64 now,
 	elapsed = now - b->accounted;
 	if (!b->active) {
 		/* Round down each interval; never over-credit. */
-		refill = (elapsed > NEXUS_REFILL_NS ? NEXUS_REFILL_NS : elapsed) / 3;
+		refill = (elapsed > NEXUS_REFILL_NS ? NEXUS_REFILL_NS : elapsed) / NEXUS_REFILL_DIV;
 		b->credit += refill;
 		if (b->credit > NEXUS_MAX_NS)
 			b->credit = NEXUS_MAX_NS;
@@ -88,7 +89,7 @@ static inline bool nexus_budget_step(struct nexus_budget *b, u64 now,
 	if (now - b->demand < NEXUS_DEMAND_NS || b->credit < NEXUS_MIN_NS)
 		return false;
 
-	/* 80% native capacity gives 12ms; >=100% gives at most 60ms. */
+	/* 80% native capacity gives 12ms; >=100% gives at most 48ms. */
 	pressure = (u64)peak * 100 / capacity;
 	if (pressure > 100)
 		pressure = 100;

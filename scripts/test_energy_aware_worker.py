@@ -499,28 +499,35 @@ int main(void) {
     for (unsigned int prev = 0; prev < 17; prev++) {
         policy.cur = ramp[prev].frequency;
         for (unsigned int target = 0; target < 17; target++) {
-            unsigned int want = target > prev + 5 ? prev + 5 : target;
+            unsigned int want = target > prev + 3 ? prev + 3 : target;
             assert(eagov_transition_state(&state, target, prev) == want);
         }
     }
     policy.cur = 100;
-    assert(eagov_transition_state(&state, 16, 0) == 5);
+    assert(eagov_transition_state(&state, 16, 0) == 3);
     assert(eagov_transition_state(&state, 16, EAGOV_NO_STATE) == 16);
     qos_min = 900;
     assert(eagov_transition_state(&state, 16, 0) == 16);
-    qos_min = 0; state.last_peak = 1300;
+    qos_min = 0;
+    state.last_peak = 400;
+    assert(eagov_transition_state(&state, 16, 0) == 3);
+    state.last_peak = 401; /* intermediate capacity insufficient */
+    assert(eagov_transition_state(&state, 16, 0) == 16);
+    state.last_peak = 1300;
     assert(eagov_transition_state(&state, 16, 0) == 16);
     state.last_peak = 20; state.modes.mode = NEXUS_ENERGY_AWARE;
+    assert(eagov_transition_state(&state, 16, 0) == 16);
+    state.modes.mode = NEXUS_PERFORMANCE_BURST;
     assert(eagov_transition_state(&state, 16, 0) == 16);
     state.modes.mode = NEXUS_BALANCED;
     state.target_state = 16; state.applied_state = 0; state.queued = true;
     irq_pending = true;
     drain();
-    assert(driver_calls == 4 && last_applied == 1700 && state.applied_state == 16);
+    assert(driver_calls == 6 && last_applied == 1700 && state.applied_state == 16);
     assert(eagov_transition_state(&state, 3, 16) == 3);
 
     puts("PASS: NX13 saver-only ECO pacing and unmodified fast paths");
-    puts("PASS: NX12 saver OC gate, stale queued grant and five-step rise/urgent/down/QoS regressions");
+    puts("PASS: NX12 saver OC gate, stale queued grant and three-step rise/urgent/down/QoS regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
