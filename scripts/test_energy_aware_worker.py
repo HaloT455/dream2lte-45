@@ -559,6 +559,46 @@ int main(void) {
     now += EAGOV_RAMP_NS;
     assert(eagov_transition_state(&state, 16, 0) == 16);
 
+
+    /* Exact user-provided lists (kHz); mock capacities, eligible OPPs.
+     * Explicit allow_oc is a test fixture only, never shipped in boot. */
+    static const unsigned int big[] = {741000,858000,962000,1066000,1170000,
+        1261000,1469000,1703000,1807000,1937000,2002000,2158000,2314000,
+        2574000,2652000,2704000};
+    static const unsigned int little[] = {455000,598000,715000,832000,949000,
+        1053000,1248000,1456000,1690000,1898000,2002000};
+    unsigned int pairs = 0;
+    for (unsigned int cl = 0; cl < 2; cl++) {
+        const unsigned int *freqs = cl == 0 ? big : little;
+        unsigned int n = cl == 0 ? sizeof(big)/sizeof(big[0]) : sizeof(little)/sizeof(little[0]);
+        reset();
+        for (unsigned int i = 0; i < n; i++)
+            ramp[i] = (struct eagov_energy_state){freqs[i], 100+50*i,100+10*i,10};
+        state.model.states = ramp; state.model.nr_states = n;
+        state.nr_native_states = cl == 0 ? 13 : 9;
+        policy.min = freqs[0]; policy.max = freqs[n-1]; qos_max = freqs[n-1];
+        state.last_peak = 20;
+        for (unsigned int prev = 0; prev < n; prev++) {
+            policy.cur = freqs[prev];
+            for (unsigned int goal = 0; goal < n; goal++) {
+                unsigned int want = goal > prev ? prev + 1 : goal < prev ? prev - 1 : goal;
+                assert(eagov_transition_state(&state, goal, prev) == want);
+                pairs++;
+            }
+        }
+        policy.cur = freqs[0]; state.applied_state = 0; state.target_state = n-1;
+        state.ramp_goal = EAGOV_NO_STATE; state.queued = true; irq_pending = true;
+        drain();
+        assert(applied_count == n-1);
+        for (unsigned int i=0; i<n-1; i++) assert(applied_log[i] == freqs[i+1]);
+        state.target_state = 0; state.queued = true; irq_pending = true;
+        applied_count = driver_calls = 0;
+        drain();
+        assert(applied_count == n-1);
+        for (unsigned int i=0; i<n-1; i++) assert(applied_log[i] == freqs[n-2-i]);
+        printf("PASS: %s %u OPPs, exact sequence in both directions\n", cl == 0 ? "BIG" : "LITTLE", n);
+    }
+    printf("PASS: %u exact-list transition pairs\n",pairs);
     puts("PASS: NX13 saver-only ECO pacing and unmodified fast paths");
     puts("PASS: NX12 saver OC gate, stale queued grant and adjacent OPP ramps, 2ms budget, urgent/thermal/QoS/OC bypass regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
