@@ -663,11 +663,20 @@ static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
 	unsigned int threshold = max(1U,
 		ea->model.states[ea->model.nr_states - 1].capacity / 16U);
 	s64 elapsed = (s64)(time - ea->last_scan);
+	u64 scan_ns = nexus_mode_scan_ns(ea->modes.mode);
+
+	/* Only low-demand saver Eco scans use a one-tick-sized window.
+	 * QoS, deadline, sharp-rise and independent I/O wake paths still bypass it.
+	 */
+	if (ea->modes.mode == NEXUS_ECO && is_battery_saver_on() &&
+	    (u64)util * 4 <= ea->model.states[ea->nr_native_states - 1].capacity &&
+	    scan_ns < 4000000ULL)
+		scan_ns = 4000000ULL;
 
 	eagov_qos_range(ea, &low, &high);
 	high = eagov_limit_oc(ea, high);
 	return !ea->last_scan || elapsed < 0 ||
-		elapsed >= (s64)nexus_mode_scan_ns(ea->modes.mode) ||
+		elapsed >= (s64)scan_ns ||
 		(flags & SCHED_CPUFREQ_DL) ||
 		low != ea->last_low || high != ea->last_high ||
 		ea->target_state == EAGOV_NO_STATE ||

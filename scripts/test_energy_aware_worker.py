@@ -401,8 +401,34 @@ int main(void) {
     assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
     assert(eagov_should_scan(&state, now, 160, 0)); /* immediate rise */
     assert(eagov_should_scan(&state, now, 20, SCHED_CPUFREQ_DL));
+
+    /* NX13: saver-only, low-utilization ECO scan pacing. */
+    mock_battery_saver = true;
+    assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    assert(!eagov_should_scan(&state, now + 3999999ULL, 20, 0));
+    assert(eagov_should_scan(&state, now + 4000000ULL, 20, 0));
+    state.last_peak = 49;
+    assert(eagov_should_scan(&state, now + 2000000ULL, 51, 0));
+    state.last_peak = 20;
+    assert(eagov_should_scan(&state, now, 160, 0));
+    assert(eagov_should_scan(&state, now, 20, SCHED_CPUFREQ_DL));
+    qos_min = 200;
+    assert(eagov_should_scan(&state, now, 20, 0));
+    qos_min = 0;
+    qos_max = 100;
+    assert(eagov_should_scan(&state, now, 20, 0));
+    qos_max = 300;
+    /* Low-duty pacing must not affect normal wake or other active modes. */
+    state.modes.mode = NEXUS_BALANCED;
+    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    state.modes.mode = NEXUS_ECO;
+    mock_battery_saver = false;
+    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
     struct eagov_iowait eco_io = {.pending=true, .boost=50};
     assert(eagov_iowait_needs_scan(&state,&eco_io));
+    mock_battery_saver = true;
+    assert(eagov_iowait_needs_scan(&state,&eco_io));
+    mock_battery_saver = false;
     request_at(130, 34000000ULL); drain();
     assert(state.modes.mode == NEXUS_ENERGY_AWARE);
     assert(!eagov_should_scan(&state, now+1000000ULL,130,0));
@@ -493,6 +519,7 @@ int main(void) {
     assert(driver_calls == 4 && last_applied == 1700 && state.applied_state == 16);
     assert(eagov_transition_state(&state, 3, 16) == 3);
 
+    puts("PASS: NX13 saver-only ECO pacing and unmodified fast paths");
     puts("PASS: NX12 saver OC gate, stale queued grant and five-step rise/urgent/down/QoS regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
