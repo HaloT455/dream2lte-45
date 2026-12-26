@@ -47,7 +47,8 @@ MODULE_PARM_DESC(allow_oc, "Allow estimated overclock OPPs in EGO selection");
 #define EAGOV_MARGIN 12U
 #define EAGOV_DOWN_NS 8000000ULL
 #define EAGOV_OC_MARGIN 35U
-#define EAGOV_MAX_UP_STEPS 3U
+#define EAGOV_MAX_UP_STEPS 5U
+#define EAGOV_ECO_UP_STEPS 3U
 
 struct eagov_policy {
 	struct cpufreq_policy *policy;
@@ -718,7 +719,9 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 }
 
 /*
- * Limit ordinary rises to three real model OPP intervals per driver call.
+ * Restore NX14's five-OPP ordinary rise outside saver Eco mode.
+ * Retain three OPP intervals only in low-demand saver Eco mode. This
+ * avoids stretching normal foreground ramps into extra driver work.
  * Do not defer a QoS floor, urgent/high demand, unknown hardware state,
  * or any down-transition. Bypass staging if the intermediate OPP cannot
  * serve the latest raw demand. The worker retains the final modeled target.
@@ -727,9 +730,15 @@ static unsigned int eagov_transition_state(struct eagov_policy *ea,
 			unsigned int state, unsigned int previous)
 {
 	unsigned int low, high, intermediate;
+	unsigned int steps = EAGOV_MAX_UP_STEPS;
+
+	if (ea->modes.mode == NEXUS_ECO && is_battery_saver_on() &&
+	    (u64)ea->last_peak * 4 <=
+	    ea->model.states[ea->nr_native_states - 1].capacity)
+		steps = EAGOV_ECO_UP_STEPS;
 
 	if (previous == EAGOV_NO_STATE || previous >= state ||
-	    state - previous <= EAGOV_MAX_UP_STEPS ||
+	    state - previous <= steps ||
 	    ea->modes.mode == NEXUS_ENERGY_AWARE ||
 	    ea->modes.mode == NEXUS_PERFORMANCE_BURST ||
 	    READ_ONCE(ea->policy->cur) != ea->model.states[previous].frequency ||
@@ -737,7 +746,7 @@ static unsigned int eagov_transition_state(struct eagov_policy *ea,
 	    (u64)ea->model.states[ea->nr_native_states - 1].capacity * 80)
 		return state;
 
-	intermediate = previous + EAGOV_MAX_UP_STEPS;
+	intermediate = previous + steps;
 	eagov_qos_range(ea, &low, &high);
 	if (ea->model.states[intermediate].frequency < low ||
 	    ea->model.states[intermediate].frequency > high ||
