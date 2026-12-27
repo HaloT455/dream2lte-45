@@ -6,7 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
-#include <lz4kd.h>
+#include "lz4kd.h"
 
 enum { PAGE = 4096, N = 4096, TYPES = 6 };
 static uint32_t rng = 0xace4554u;
