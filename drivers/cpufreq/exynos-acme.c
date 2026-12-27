@@ -170,6 +170,58 @@ static int set_freq(struct exynos_cpufreq_domain *domain,
 	return err;
 }
 
+/*
+ * ALICE models the native DTS table separately from estimated OC OPPs.
+ * Find its native top once, only for a DT that explicitly lists OC
+ * candidates, and require that top to exist in the actual CAL table.
+ */
+static unsigned int nexus_native_max(struct exynos_cpufreq_domain *domain)
+{
+	struct device_node *cpu, *cost;
+	struct cpufreq_frequency_table *opp;
+	u32 top = 0;
+	int n;
+
+	cpu = of_get_cpu_node(cpumask_first(&domain->cpus), NULL);
+	if (!cpu)
+		return 0;
+	cost = of_parse_phandle(cpu, "sched-energy-costs", 0);
+	of_node_put(cpu);
+	if (!cost)
+		return 0;
+	n = of_property_count_u32_elems(cost, "frequency-data");
+	if (n <= 0 ||
+	    of_property_count_u32_elems(cost, "oc-frequency-data") <= 0 ||
+	    of_property_read_u32_index(cost, "frequency-data", n - 1, &top))
+		top = 0;
+	of_node_put(cost);
+	if (!top)
+		return 0;
+	cpufreq_for_each_valid_entry(opp, domain->freq_table)
+		if (opp->frequency == top)
+			return top;
+	return 0;
+}
+
+/* An external minimum may request full native performance, but must
+ * not grant OC. ALICE's bounded workload-driven OC target remains
+ * untouched; maximum/thermal constraints and policy limits are separate.
+ */
+static unsigned int nexus_qos_floor(struct exynos_cpufreq_domain *domain,
+				    struct cpufreq_policy *policy,
+				    unsigned int requested)
+{
+	if (!domain->nexus_native_max)
+		return requested;
+	if (policy->governor) {
+		if (strcmp(policy->governor->name, "alice_nexus"))
+			return requested;
+	} else if (!IS_ENABLED(CONFIG_CPU_FREQ_DEFAULT_GOV_ENERGYAWARE)) {
+		return requested;
+	}
+	return min(requested, domain->nexus_native_max);
+}
+
 static unsigned int apply_pm_qos(struct exynos_cpufreq_domain *domain,
 					struct cpufreq_policy *policy,
 					unsigned int target_freq)
@@ -190,7 +242,8 @@ static unsigned int apply_pm_qos(struct exynos_cpufreq_domain *domain,
 	if (qos_min < 0 || qos_max < 0)
 		return target_freq;
 
-	freq = max((unsigned int)qos_min, target_freq);
+	freq = max(nexus_qos_floor(domain, policy, (unsigned int)qos_min),
+		   target_freq);
 	freq = min((unsigned int)qos_max, freq);
 
 	return freq;
@@ -453,21 +506,19 @@ static void update_dm_constraint(struct exynos_cpufreq_domain *domain,
 	unsigned int policy_min, policy_max;
 	unsigned int pm_qos_min, pm_qos_max;
 
-	if (new_policy) {
-		policy_min = new_policy->min;
-		policy_max = new_policy->max;
-	} else {
+	policy = new_policy;
+	if (!policy) {
 		policy = cpufreq_cpu_get(cpumask_first(&domain->cpus));
 		if (!policy)
 			return;
-
-		policy_min = policy->min;
-		policy_max = policy->max;
-		cpufreq_cpu_put(policy);
 	}
-
+	policy_min = policy->min;
+	policy_max = policy->max;
 	pm_qos_min = pm_qos_request(domain->pm_qos_min_class);
 	pm_qos_max = pm_qos_request(domain->pm_qos_max_class);
+	pm_qos_min = nexus_qos_floor(domain, policy, pm_qos_min);
+	if (!new_policy)
+		cpufreq_cpu_put(policy);
 
 	policy_update_call_to_DM(domain->dm_type, max(policy_min, pm_qos_min),
 						  min(policy_max, pm_qos_max));
@@ -542,6 +593,18 @@ static int exynos_cpufreq_pm_qos_callback(struct notifier_block *nb,
 	if (!domain)
 		return NOTIFY_BAD;
 
+	/* The minimum notifier otherwise submits the raw QoS value as a
+	 * direct driver target, bypassing ALICE's bounded OC decision.
+	 */
+	if (pm_qos_class == domain->pm_qos_min_class) {
+		struct cpufreq_policy *policy;
+
+		policy = cpufreq_cpu_get(cpumask_first(&domain->cpus));
+		if (policy) {
+			val = nexus_qos_floor(domain, policy, (unsigned int)val);
+			cpufreq_cpu_put(policy);
+		}
+	}
 	update_dm_constraint(domain, NULL);
 
 	ret = need_update_freq(domain, pm_qos_class, val);
@@ -1267,6 +1330,7 @@ init_table:
 	if (ret)
 		return ret;
 
+	domain->nexus_native_max = nexus_native_max(domain);
 	domain->old = get_freq(domain);
 
 	/* Initialize PM QoS */
