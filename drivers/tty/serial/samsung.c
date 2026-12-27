@@ -702,7 +702,14 @@ s3c24xx_serial_rx_chars(int irq, void *dev_id)
 	spin_unlock_irqrestore(&port->lock, flags);
 	tty_insert_flip_string(&port->state->port, insert_buf, insert_cnt);
 	tty_flip_buffer_push(&port->state->port);
-	flush_workqueue(system_unbound_wq);
+	/*
+	 * Bluetooth RX shares the system unbound workqueue with unrelated
+	 * jobs. The flip push already publishes and schedules the data.
+	 * Do not wait for the whole queue while servicing the UART IRQ.
+	 * Retain the existing policy for non-Bluetooth ports.
+	 */
+	if (port->line != BLUETOOTH_UART_PORT_LINE)
+		flush_workqueue(system_unbound_wq);
 
  out:
 	if (ourport->port.line == BLUETOOTH_UART_PORT_LINE) {
