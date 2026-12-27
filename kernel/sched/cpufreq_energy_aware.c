@@ -66,6 +66,9 @@ struct eagov_policy {
 	struct task_struct *thread;
 	unsigned int target_state;
 	unsigned int applied_state;
+	unsigned int applied_low, applied_high;
+	u64 worker_runs, driver_calls, driver_skipped;
+	u64 driver_mismatch, driver_errors;
 	u64 last_scan;
 	u64 last_freq_update;
 	u64 ramp_started_ns;
@@ -239,7 +242,7 @@ static void eagov_update_auto_oc(struct eagov_policy *ea, u64 time,
  */
 static void eagov_revalidate_target(struct eagov_policy *ea, u64 now)
 {
-	unsigned int low, high, state = ea->target_state;
+	unsigned int low, high, floor, state = ea->target_state;
 
 	eagov_qos_range(ea, &low, &high);
 	if (is_battery_saver_on() || !READ_ONCE(eagov_auto_oc) ||
@@ -259,6 +262,16 @@ static void eagov_revalidate_target(struct eagov_policy *ea, u64 now)
 		state--;
 	if (ea->model.states[state].frequency > high)
 		return; /* No modeled OPP: the driver/policy owns this conflict. */
+	/* A minimum can rise between queue and worker. Match the driver
+	 * with an existing OPP, without overriding the current ceiling.
+	 */
+	floor = state;
+	while (ea->model.states[floor].frequency < low &&
+	       floor + 1 < ea->model.nr_states &&
+	       ea->model.states[floor + 1].frequency <= high)
+		floor++;
+	if (ea->model.states[floor].frequency >= low)
+		state = floor;
 	if (state != ea->target_state) {
 		ea->target_state = state;
 		ea->eng_freq = ea->model.states[state].frequency;
@@ -673,17 +686,27 @@ static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
 		ea->model.states[ea->model.nr_states - 1].capacity / 16U);
 	s64 elapsed = (s64)(time - ea->last_scan);
 	u64 scan_ns = nexus_mode_scan_ns(ea->modes.mode);
-
-	/* Only low-demand saver Eco scans use a one-tick-sized window.
-	 * QoS, deadline, sharp-rise and independent I/O wake paths still bypass it.
-	 */
-	if (ea->modes.mode == NEXUS_ECO && is_battery_saver_on() &&
-	    (u64)util * 4 <= ea->model.states[ea->nr_native_states - 1].capacity &&
-	    scan_ns < 4000000ULL)
-		scan_ns = 4000000ULL;
+	unsigned int native = ea->model.states[ea->nr_native_states - 1].capacity;
 
 	eagov_qos_range(ea, &low, &high);
 	high = eagov_limit_oc(ea, high);
+	/* Extend the existing saver Eco window only to settled low demand.
+	 * A pending transition, an external hardware change or rising demand
+	 * restores the original pacing. QoS, DL and I/O bypass remain intact.
+	 */
+	if (ea->modes.mode == NEXUS_ECO &&
+	    (u64)util * 4 <= native && scan_ns < 4000000ULL) {
+		bool settled = !ea->queued && !ea->oc_active &&
+			ea->target_state != EAGOV_NO_STATE &&
+			ea->applied_state == ea->target_state &&
+			READ_ONCE(ea->policy->cur) ==
+				ea->model.states[ea->target_state].frequency &&
+			(u64)ea->last_peak * 4 <= native &&
+			low == ea->last_low && high == ea->last_high;
+
+		if (is_battery_saver_on() || settled)
+			scan_ns = 4000000ULL;
+	}
 	return !ea->last_scan || elapsed < 0 ||
 		elapsed >= (s64)scan_ns ||
 		(flags & SCHED_CPUFREQ_DL) ||
@@ -772,13 +795,15 @@ static unsigned int eagov_transition_state(struct eagov_policy *ea,
 static void eagov_work(struct kthread_work *work)
 {
 	struct eagov_policy *ea = container_of(work, struct eagov_policy, work);
-	unsigned int state, frequency, previous;
+	unsigned int state, frequency, previous, low, high;
 	unsigned long flags;
 	int attempt, ret;
 
 	mutex_lock(&ea->work_lock);
 	for (attempt = 0; attempt < 2; attempt++) {
 		raw_spin_lock_irqsave(&ea->lock, flags);
+		if (!attempt)
+			ea->worker_runs++;
 		if (ea->enabled)
 			eagov_revalidate_target(ea, ktime_get_ns());
 		state = ea->target_state;
@@ -791,6 +816,23 @@ static void eagov_work(struct kthread_work *work)
 		previous = ea->applied_state;
 		state = eagov_transition_state(ea, state, previous);
 		frequency = ea->model.states[state].frequency;
+		eagov_qos_range(ea, &low, &high);
+		high = eagov_limit_oc(ea, high);
+		/* A queued request can coalesce back to the last confirmed
+		 * target before execution. Do not resubmit if both constraints
+		 * and the reported current OPP are still unchanged.
+		 */
+		if (previous == state && ea->target_state == state &&
+		    READ_ONCE(ea->policy->cur) == frequency &&
+		    low == ea->applied_low && high == ea->applied_high &&
+		    frequency >= low && frequency <= high) {
+			ea->driver_skipped++;
+			ea->queued = false;
+			ea->ramp_goal = EAGOV_NO_STATE;
+			raw_spin_unlock_irqrestore(&ea->lock, flags);
+			break;
+		}
+		ea->driver_calls++;
 		raw_spin_unlock_irqrestore(&ea->lock, flags);
 
 		ret = __cpufreq_driver_target(ea->policy, frequency,
@@ -800,8 +842,15 @@ static void eagov_work(struct kthread_work *work)
 		/* QoS may clamp the driver: acknowledge only an applied OPP. */
 		ea->applied_state = !ret && ea->policy->cur == frequency ?
 				    state : EAGOV_NO_STATE;
-		if (ea->applied_state != EAGOV_NO_STATE)
+		if (ret)
+			ea->driver_errors++;
+		else if (ea->applied_state == EAGOV_NO_STATE)
+			ea->driver_mismatch++;
+		else {
+			ea->applied_low = low;
+			ea->applied_high = high;
 			ea->max_applied_khz = max(ea->max_applied_khz, frequency);
+		}
 		if (ea->applied_state != EAGOV_NO_STATE && previous != state)
 			ea->power_delta = previous == EAGOV_NO_STATE ? 0 :
 				(s64)eagov_busy_power(ea, state) -
@@ -886,6 +935,27 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		READ_ONCE(ea->eng_freq), READ_ONCE(ea->policy->cur),
 		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak),
 		pm_qos_request(ea->qos_min_class));
+}
+
+/* Cumulative counters for the current governor activation, not residency. */
+static ssize_t worker_stats_show(struct gov_attr_set *set, char *buf)
+{
+	struct eagov_policy *ea = eagov_from_attrs(set);
+	unsigned long flags;
+	u64 runs, calls, skips, mismatch, errors;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	runs = ea->worker_runs;
+	calls = ea->driver_calls;
+	skips = ea->driver_skipped;
+	mismatch = ea->driver_mismatch;
+	errors = ea->driver_errors;
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	return scnprintf(buf, PAGE_SIZE,
+		"worker_runs=%llu driver_calls=%llu skipped=%llu mismatch=%llu errors=%llu\n",
+		(unsigned long long)runs, (unsigned long long)calls,
+		(unsigned long long)skips, (unsigned long long)mismatch,
+		(unsigned long long)errors);
 }
 
 static ssize_t nexus_budget_show(struct gov_attr_set *set, char *buf)
@@ -1003,6 +1073,7 @@ static struct governor_attr energy_step = __ATTR_RO(energy_step);
 static struct governor_attr org_freq = __ATTR_RO(org_freq);
 static struct governor_attr eng_freq = __ATTR_RO(eng_freq);
 static struct governor_attr oc_status = __ATTR_RO(oc_status);
+static struct governor_attr worker_stats = __ATTR_RO(worker_stats);
 static struct governor_attr nexus_budget = __ATTR_RO(nexus_budget);
 static struct governor_attr nexus_mode = __ATTR_RO(nexus_mode);
 static struct governor_attr energy_delta = __ATTR_RO(energy_delta);
@@ -1016,6 +1087,7 @@ static struct attribute *eagov_attributes[] = {
 	&org_freq.attr,
 	&eng_freq.attr,
 	&oc_status.attr,
+	&worker_stats.attr,
 	&nexus_budget.attr,
 	&nexus_mode.attr,
 	&energy_delta.attr,
@@ -1136,6 +1208,9 @@ static int eagov_start(struct cpufreq_policy *policy)
 
 	ea->target_state = EAGOV_NO_STATE;
 	ea->applied_state = EAGOV_NO_STATE;
+	ea->applied_low = ea->applied_high = 0;
+	ea->worker_runs = ea->driver_calls = ea->driver_skipped = 0;
+	ea->driver_mismatch = ea->driver_errors = 0;
 	ea->queued = false;
 	ea->power_delta = 0;
 	ea->last_scan = 0;
