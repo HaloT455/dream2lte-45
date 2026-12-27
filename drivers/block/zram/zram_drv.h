@@ -18,6 +18,7 @@
 #include <linux/rwsem.h>
 #include <linux/zsmalloc.h>
 #include <linux/crypto.h>
+#include <linux/spinlock.h>
 
 #include "zcomp.h"
 
@@ -82,6 +83,8 @@ struct zram_table_entry {
 #endif
 };
 
+#define ALICE_RELAY_SLOTS 2
+
 struct zram_stats {
 	atomic64_t compr_data_size;	/* compressed size of pages stored */
 	atomic64_t num_reads;	/* failed + successful */
@@ -94,6 +97,9 @@ struct zram_stats {
 	atomic64_t huge_pages;		/* no. of huge pages */
 	atomic64_t pages_stored;	/* no. of pages currently stored */
 	atomic_long_t max_used_pages;	/* no. of maximum pages stored */
+	atomic64_t relay_compressed_saved;
+	atomic64_t relay_raw_saved;
+	atomic64_t relay_fallback;
 	atomic64_t writestall;		/* no. of write slow paths */
 };
 
@@ -110,6 +116,10 @@ struct zram {
 	unsigned long limit_pages;
 
 	struct zram_stats stats;
+	/* Bounded RAM-only scratch, private to an in-flight writer. */
+	spinlock_t relay_lock;
+	unsigned long relay_busy;
+	struct page *relay_pages[ALICE_RELAY_SLOTS];
 	/*
 	 * This is the limit on amount of *uncompressed* worth of data
 	 * we can store in a disk.
