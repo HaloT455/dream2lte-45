@@ -93,6 +93,6 @@ with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/'test.c'
     path.write_text(pre+'\n'+'\n'.join(fn(n) for n in ('zcomp_strm_free','zcomp_strm_alloc','zcomp_compress','zcomp_decompress'))+'\n'+test)
     binary=Path(tmp)/'test'
-    subprocess.run(['cc','-std=gnu11','-O2','-fsanitize=address,undefined','-fno-sanitize-recover=all','-I'+str(root/'include/linux'),str(path),str(root/'lib/lz4kd/lz4kd_encode.c'),str(root/'lib/lz4kd/lz4kd_decode.c'),'-o',str(binary)],check=True)
+    subprocess.run(['cc','-std=gnu11','-O2','-fsanitize=address,undefined','-fno-sanitize-recover=all','-iquote'+str(root/'include/linux'),str(path),str(root/'lib/lz4kd/lz4kd_encode.c'),str(root/'lib/lz4kd/lz4kd_decode.c'),'-o',str(binary)],check=True)
     import os
     subprocess.run([str(binary)], check=True,env=dict(os.environ,ASAN_OPTIONS='detect_leaks=0'))
