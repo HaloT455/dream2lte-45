@@ -257,8 +257,9 @@ static int ion_system_heap_shrink(struct ion_heap *heap, gfp_t gfp_mask,
 			if (!only_scan) {
 				nr_to_scan -= nr_freed;
 				/* shrink completed */
+				/* Do not enter the other pool with zero remaining:\n				 * ion_page_pool_shrink(0) counts, it does not free. */
 				if (nr_to_scan <= 0)
-					break;
+					return nr_total;
 			}
 		}
 	}
