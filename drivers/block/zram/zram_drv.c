@@ -41,7 +41,7 @@ static DEFINE_MUTEX(zram_index_mutex);
 
 static int zram_major;
 static const char *default_compressor =
-	IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD) ? "lz4kd" : "lz4";
+	IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD) ? "alice_lz4" : "lz4";
 
 /* Module params (documentation at end) */
 static unsigned int num_devices = 1;
@@ -1116,7 +1116,7 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 compress_again:
 	zstrm = zcomp_stream_get(zram->comp);
 	src = kmap_atomic(page);
-	ret = zcomp_compress(zstrm, src, &comp_len);
+	ret = zcomp_compress(zstrm, src, &comp_len, huge_class_size);
 	kunmap_atomic(src);
 
 	if (unlikely(ret)) {
