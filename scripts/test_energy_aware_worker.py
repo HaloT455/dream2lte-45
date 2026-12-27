@@ -72,6 +72,8 @@ struct eagov_policy {
     struct kthread_work work;
     struct kthread_worker worker;
     unsigned int target_state, applied_state, org_freq, eng_freq;
+    unsigned int applied_low, applied_high;
+    u64 worker_runs, driver_calls, driver_skipped, driver_mismatch, driver_errors;
     unsigned int nr_native_states, last_peak, last_low, last_high;
     u64 last_scan, last_freq_update, ramp_started_ns;
     unsigned int ramp_goal;
@@ -345,6 +347,25 @@ int main(void) {
     assert(!state.oc_active && last_applied == 200); /* immediate QoS cut */
 
     /* A brief valley does not bounce down; a real ceiling takes effect now. */
+    reset(); request(40); qos_min = 200; drain();
+    assert(driver_calls == 1 && last_applied == 200 && state.applied_state == 1);
+    reset(); request(40); qos_min = 200; qos_max = 100; drain();
+    assert(last_applied == 100); /* conflicting floor never defeats ceiling */
+    reset(); request(40); drain();
+    state.queued = true; irq_pending = true;
+    drain();
+    assert(driver_calls == 1 && state.driver_skipped == 1 && state.driver_calls == 1);
+    state.queued = true; irq_pending = true; qos_max = 200;
+    drain(); /* changed bounds require driver revalidation */
+    assert(driver_calls == 2 && state.driver_skipped == 1);
+    state.queued = true; irq_pending = true; policy.cur = 200;
+    drain(); /* external change requires actual driver work */
+    assert(driver_calls == 3 && last_applied == 100);
+    reset(); request(40); fail_driver = true; drain();
+    assert(state.driver_errors == 1 && state.driver_calls == 1);
+    reset(); request(40); clamp_driver = true; drain();
+    assert(state.driver_mismatch == 1 && state.driver_calls == 1);
+    puts("PASS: NX20 queued minimum, ceiling conflict, verified coalescing and worker counters");
     reset(); request(120); drain();
     u64 up_time = now;
     request_at(40, up_time + 2000000ULL); drain(); assert(last_applied == 200);
@@ -417,7 +438,8 @@ int main(void) {
     assert(state.modes.mode == NEXUS_ECO);
     assert(state.modes.scans[NEXUS_ECO] == 1);
     assert(!eagov_should_scan(&state, now + 1000000ULL, 20, 0));
-    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    assert(eagov_should_scan(&state, now + 4000000ULL, 20, 0));
     assert(eagov_should_scan(&state, now, 160, 0)); /* immediate rise */
     assert(eagov_should_scan(&state, now, 20, SCHED_CPUFREQ_DL));
 
@@ -442,7 +464,14 @@ int main(void) {
     assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
     state.modes.mode = NEXUS_ECO;
     mock_battery_saver = false;
+    assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    state.queued = true;
     assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    state.queued = false;
+    policy.cur = 200;
+    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
+    policy.cur = 100;
+    assert(eagov_should_scan(&state, now + 2000000ULL, 51, 0));
     struct eagov_iowait eco_io = {.pending=true, .boost=50};
     assert(eagov_iowait_needs_scan(&state,&eco_io));
     mock_battery_saver = true;
@@ -613,7 +642,7 @@ int main(void) {
         printf("PASS: %s %u OPPs, exact sequence in both directions\n", cl == 0 ? "BIG" : "LITTLE", n);
     }
     printf("PASS: %u exact-list transition pairs\n",pairs);
-    puts("PASS: NX13 saver-only ECO pacing and unmodified fast paths");
+    puts("PASS: NX20 settled ECO pacing and unmodified urgent paths");
     puts("PASS: NX12 saver OC gate, stale queued grant and adjacent OPP ramps, 2ms budget, urgent/thermal/QoS/OC bypass regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
