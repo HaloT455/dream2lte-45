@@ -15,11 +15,16 @@
 #include <linux/sched.h>
 #include <linux/cpu.h>
 #include <linux/crypto.h>
+#include <linux/vmalloc.h>
+#include <linux/lz4kd.h>
 
 #include "zcomp.h"
 
 static const char * const backends[] = {
 	"lzo",
+#if IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD)
+	"alice_lz4",
+#endif
 #if IS_ENABLED(CONFIG_CRYPTO_LZ4KD)
 	"lz4kd",
 #endif
@@ -45,7 +50,9 @@ static void zcomp_strm_free(struct zcomp_strm *zstrm)
 {
 	if (!IS_ERR_OR_NULL(zstrm->tfm))
 		crypto_free_comp(zstrm->tfm);
-	free_pages((unsigned long)zstrm->buffer, 1);
+	vfree(zstrm->alice_workspace);
+	if (zstrm->buffer)
+		free_pages((unsigned long)zstrm->buffer, zstrm->buffer_order);
 	kfree(zstrm);
 }
 
@@ -55,11 +62,24 @@ static void zcomp_strm_free(struct zcomp_strm *zstrm)
  */
 static struct zcomp_strm *zcomp_strm_alloc(struct zcomp *comp)
 {
-	struct zcomp_strm *zstrm = kmalloc(sizeof(*zstrm), GFP_KERNEL);
+	struct zcomp_strm *zstrm = kzalloc(sizeof(*zstrm), GFP_KERNEL);
 	if (!zstrm)
 		return NULL;
 
+#if IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD)
+	if (!strcmp(comp->name, "alice_lz4")) {
+		/* Page-only codec: 8 KiB hash state, 4 KiB output. */
+		zstrm->alice_workspace = vmalloc(lz4kd_encode_state_bytes_min());
+		zstrm->buffer = (void *)__get_free_page(GFP_KERNEL | __GFP_ZERO);
+		if (!zstrm->alice_workspace || !zstrm->buffer) {
+			zcomp_strm_free(zstrm);
+			return NULL;
+		}
+		return zstrm;
+	}
+#endif
 	zstrm->tfm = crypto_alloc_comp(comp->name, 0, 0);
+	zstrm->buffer_order = 1;
 	/*
 	 * allocate 2 pages. 1 for compressed data, plus 1 extra for the
 	 * case when compressed size is larger than the original one
@@ -133,8 +153,23 @@ void zcomp_stream_put(struct zcomp *comp)
 }
 
 int zcomp_compress(struct zcomp_strm *zstrm,
-		const void *src, unsigned int *dst_len)
+		const void *src, unsigned int *dst_len, unsigned int storage_limit)
 {
+#if IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD)
+	if (zstrm->alice_workspace) {
+		int len = alice_lz4_encode_page(zstrm->alice_workspace, src,
+						zstrm->buffer,
+						min(storage_limit, (unsigned int)PAGE_SIZE));
+
+		if (len < 0)
+			return -EINVAL;
+		/* ZRAM copies from the original page for PAGE_SIZE results.
+		 * No pointless compressed-buffer copy on the ECO raw path.
+		 */
+		*dst_len = len ? len : PAGE_SIZE;
+		return 0;
+	}
+#endif
 	/*
 	 * Our dst memory (zstrm->buffer) is always `2 * PAGE_SIZE' sized
 	 * because sometimes we can endup having a bigger compressed data
@@ -161,6 +196,11 @@ int zcomp_decompress(struct zcomp_strm *zstrm,
 {
 	unsigned int dst_len = PAGE_SIZE;
 
+#if IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD)
+	if (zstrm->alice_workspace)
+		return lz4kd_decode(src, dst, src_len, PAGE_SIZE) == PAGE_SIZE ?
+			0 : -EINVAL;
+#endif
 	return crypto_comp_decompress(zstrm->tfm,
 			src, src_len,
 			dst, &dst_len);
