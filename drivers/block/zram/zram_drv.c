@@ -906,6 +906,20 @@ static ssize_t debug_stat_show(struct device *dev,
 	return ret;
 }
 
+/* Read-only diagnostic; no periodic work or storage I/O. */
+static ssize_t alice_relay_stat_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct zram *zram = dev_to_zram(dev);
+
+	return scnprintf(buf, PAGE_SIZE,
+		"compressed_saved=%llu raw_saved=%llu fallback=%llu\n",
+		(u64)atomic64_read(&zram->stats.relay_compressed_saved),
+		(u64)atomic64_read(&zram->stats.relay_raw_saved),
+		(u64)atomic64_read(&zram->stats.relay_fallback));
+}
+
+static DEVICE_ATTR_RO(alice_relay_stat);
 static DEVICE_ATTR_RO(io_stat);
 static DEVICE_ATTR_RO(mm_stat);
 static DEVICE_ATTR_RO(debug_stat);
@@ -914,6 +928,13 @@ static void zram_meta_free(struct zram *zram, u64 disksize)
 {
 	size_t num_pages = disksize >> PAGE_SHIFT;
 	size_t index;
+	int slot;
+
+	for (slot = 0; slot < ALICE_RELAY_SLOTS; slot++) {
+		if (zram->relay_pages[slot])
+			__free_page(zram->relay_pages[slot]);
+		zram->relay_pages[slot] = NULL;
+	}
 
 	/* Free all pages that are still in this zram device */
 	for (index = 0; index < num_pages; index++)
@@ -926,6 +947,7 @@ static void zram_meta_free(struct zram *zram, u64 disksize)
 static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 {
 	size_t num_pages;
+	int slot;
 
 	num_pages = disksize >> PAGE_SHIFT;
 	zram->table = vzalloc(num_pages * sizeof(*zram->table));
@@ -937,6 +959,12 @@ static bool zram_meta_alloc(struct zram *zram, u64 disksize)
 		vfree(zram->table);
 		return false;
 	}
+
+	/* Optional reserve: never fail device init because of it. */
+	spin_lock_init(&zram->relay_lock);
+	zram->relay_busy = 0;
+	for (slot = 0; slot < ALICE_RELAY_SLOTS; slot++)
+		zram->relay_pages[slot] = alloc_page(GFP_KERNEL | __GFP_NOWARN);
 
 	if (!huge_class_size)
 		huge_class_size = zs_huge_class_size(zram->mem_pool);
@@ -1089,6 +1117,33 @@ out:
 	return ret;
 }
 
+/* Never wait for scratch while holding a per-CPU compression stream. */
+static int alice_relay_try_get(struct zram *zram)
+{
+	unsigned long irqflags;
+	int slot;
+
+	spin_lock_irqsave(&zram->relay_lock, irqflags);
+	for (slot = 0; slot < ALICE_RELAY_SLOTS; slot++) {
+		if (zram->relay_pages[slot] &&
+		    !(zram->relay_busy & (1UL << slot))) {
+			zram->relay_busy |= 1UL << slot;
+			break;
+		}
+	}
+	spin_unlock_irqrestore(&zram->relay_lock, irqflags);
+	return slot == ALICE_RELAY_SLOTS ? -1 : slot;
+}
+
+static void alice_relay_put(struct zram *zram, int slot)
+{
+	unsigned long irqflags;
+
+	spin_lock_irqsave(&zram->relay_lock, irqflags);
+	zram->relay_busy &= ~(1UL << slot);
+	spin_unlock_irqrestore(&zram->relay_lock, irqflags);
+}
+
 static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 				u32 index, struct bio *bio)
 {
@@ -1102,6 +1157,8 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 	unsigned long element = 0;
 	enum zram_pageflags flags = 0;
 	bool allow_wb = true;
+	bool stream_held;
+	int relay_slot = -1;
 
 	mem = kmap_atomic(page);
 	if (page_same_filled(mem, &element)) {
@@ -1115,6 +1172,7 @@ static int __zram_bvec_write(struct zram *zram, struct bio_vec *bvec,
 
 compress_again:
 	zstrm = zcomp_stream_get(zram->comp);
+	stream_held = true;
 	src = kmap_atomic(page);
 	ret = zcomp_compress(zstrm, src, &comp_len, huge_class_size);
 	kunmap_atomic(src);
@@ -1148,8 +1206,9 @@ compress_again:
 	 *  since we can't sleep;
 	 * b) slow path enables preemption and attempts to allocate
 	 *  the page with __GFP_DIRECT_RECLAIM bit set. we have to
-	 *  put per-cpu compression stream and, thus, to re-do
-	 *  the compression once handle is allocated.
+	 *  put the per-CPU compression stream. Alice Relay retains
+	 *  compressed bytes in a bounded RAM reserve if available;
+	 *  otherwise the original recompression path is used.
 	 *
 	 * if we have a 'non-null' handle here then we are coming
 	 * from the slow path and handle has already been allocated.
@@ -1162,36 +1221,63 @@ compress_again:
 				__GFP_MOVABLE |
 				__GFP_CMA);
 	if (!handle) {
+		/* The raw page remains valid for the duration of this I/O. */
+		if (comp_len != PAGE_SIZE) {
+			relay_slot = alice_relay_try_get(zram);
+			if (relay_slot >= 0)
+				memcpy(page_address(zram->relay_pages[relay_slot]),
+				       zstrm->buffer, comp_len);
+		}
 		zcomp_stream_put(zram->comp);
+		stream_held = false;
 		atomic64_inc(&zram->stats.writestall);
 		handle = zs_malloc(zram->mem_pool, comp_len,
 				GFP_NOIO | __GFP_HIGHMEM |
 				__GFP_MOVABLE | __GFP_CMA);
-		if (handle)
+		if (!handle) {
+			if (relay_slot >= 0)
+				alice_relay_put(zram, relay_slot);
+			return -ENOMEM;
+		}
+		if (comp_len != PAGE_SIZE && relay_slot < 0) {
+			atomic64_inc(&zram->stats.relay_fallback);
 			goto compress_again;
-		return -ENOMEM;
+		}
 	}
 
 	alloced_pages = zs_get_total_pages(zram->mem_pool);
 	update_used_max(zram, alloced_pages);
 
 	if (zram->limit_pages && alloced_pages > zram->limit_pages) {
-		zcomp_stream_put(zram->comp);
+		if (stream_held)
+			zcomp_stream_put(zram->comp);
+		if (relay_slot >= 0)
+			alice_relay_put(zram, relay_slot);
 		zs_free(zram->mem_pool, handle);
 		return -ENOMEM;
 	}
 
 	dst = zs_map_object(zram->mem_pool, handle, ZS_MM_WO);
 
-	src = zstrm->buffer;
 	if (comp_len == PAGE_SIZE)
 		src = kmap_atomic(page);
+	else if (relay_slot >= 0)
+		src = page_address(zram->relay_pages[relay_slot]);
+	else
+		src = zstrm->buffer;
 	memcpy(dst, src, comp_len);
 	if (comp_len == PAGE_SIZE)
 		kunmap_atomic(src);
 
-	zcomp_stream_put(zram->comp);
+	if (stream_held)
+		zcomp_stream_put(zram->comp);
 	zs_unmap_object(zram->mem_pool, handle);
+	if (relay_slot >= 0) {
+		alice_relay_put(zram, relay_slot);
+		atomic64_inc(&zram->stats.relay_compressed_saved);
+	} else if (!stream_held) {
+		atomic64_inc(&zram->stats.relay_raw_saved);
+	}
 	atomic64_add(comp_len, &zram->stats.compr_data_size);
 out:
 	/*
@@ -1635,6 +1721,7 @@ static struct attribute *zram_disk_attrs[] = {
 	&dev_attr_io_stat.attr,
 	&dev_attr_mm_stat.attr,
 	&dev_attr_debug_stat.attr,
+	&dev_attr_alice_relay_stat.attr,
 	NULL,
 };
 
