@@ -236,6 +236,20 @@ int main(void) {
     request_at(40, 60000001ULL); drain();
     assert(state.last_peak == 40 && !eagov_cpus[1].valid);
 
+    /* NX19: a raw external floor above native does not grant OC. */
+    reset();
+    state.nr_native_states = 2;
+    qos_min = 300;
+    unsigned int effective_low, effective_high;
+    eagov_qos_range(&state, &effective_low, &effective_high);
+    assert(effective_low == 200 && effective_high == 300);
+    qos_max = 100;
+    eagov_qos_range(&state, &effective_low, &effective_high);
+    assert(effective_low == 200 && effective_high == 100);
+    policy.min = 300; qos_max = 300;
+    eagov_qos_range(&state, &effective_low, &effective_high);
+    assert(effective_low == 300 && effective_high == 300);
+
     /* One unavailable QoS endpoint must not suppress the other. */
     reset(); qos_min = -1; qos_max = 200;
     request(300); drain(); assert(last_applied == 200);
@@ -564,9 +578,9 @@ int main(void) {
      * Explicit allow_oc is a test fixture only, never shipped in boot. */
     static const unsigned int big[] = {741000,858000,962000,1066000,1170000,
         1261000,1469000,1703000,1807000,1937000,2002000,2158000,2314000,
-        2574000,2652000,2704000};
+        2496000,2574000,2652000,2704000};
     static const unsigned int little[] = {455000,598000,715000,832000,949000,
-        1053000,1248000,1456000,1690000,1898000,2002000};
+        1053000,1248000,1456000,1690000,1794000,1898000,2002000};
     unsigned int pairs = 0;
     for (unsigned int cl = 0; cl < 2; cl++) {
         const unsigned int *freqs = cl == 0 ? big : little;
