@@ -15,11 +15,12 @@ config ZRAM
 	  See Documentation/blockdev/zram.txt for more information.
 
 config ZRAM_DEF_COMP_LZ4KD
-	bool "Use LZ4KD as the default zram compressor"
+	bool "Use AliceLz4 (LZ4KD-compatible ECO) as the default zram compressor"
 	depends on ZRAM && ARM64_4K_PAGES && !CPU_BIG_ENDIAN
 	select CRYPTO_LZ4KD
 	help
-	  Select true LZ4KD before new ZRAM devices initialize.
+	  Select the allocator-aware AliceLz4 frontend for new ZRAM devices.
+	  The original lz4kd crypto compressor remains selectable.
 
 config ZRAM_WRITEBACK
        bool "Write back incompressible page to backing device"
