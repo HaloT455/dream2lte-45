@@ -87,7 +87,7 @@ int main(void) {
 }
 '''
 assert 'zcomp_compress(zstrm, src, &comp_len, huge_class_size)' in d
-assert re.search(r'src = zstrm->buffer;\s*if \(comp_len == PAGE_SIZE\)\s*src = kmap_atomic\(page\);\s*memcpy\(dst, src, comp_len\);',d)
+assert re.search(r'if \(comp_len == PAGE_SIZE\)\s*src = kmap_atomic\(page\);\s*else if \(relay_slot >= 0\)\s*src = page_address\(zram->relay_pages\[relay_slot\]\);\s*else\s*src = zstrm->buffer;\s*memcpy\(dst, src, comp_len\);',d)
 assert '"alice_lz4" : "lz4"' in d
 with tempfile.TemporaryDirectory() as tmp:
     path=Path(tmp)/'test.c'
