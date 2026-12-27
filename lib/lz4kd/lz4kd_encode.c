@@ -297,7 +297,8 @@ static int encode_any(
 	const uint8_t *const in0,
 	const uint8_t *const in_end,
 	uint8_t *const out,
-	uint8_t *const out_end)
+	uint8_t *const out_end,
+	const uint8_t *const storage_end)
 {
 	enum {
 		NR_LOG2 = NR_4KB_LOG2,
@@ -307,6 +308,22 @@ static int encode_any(
 	const uint8_t *r = in0;
 	const uint8_t *nr0 = r++;
 	uint8_t *out_at = out + 1; /* +1 for header */
+	const uint8_t *search_end = in_end_safe;
+
+	/*
+	 * AliceLz4 ECO: only tighten the first unmatched search. The
+	 * encoder never backtracks literals, so when that prefix alone
+	 * fills the allocator budget, a profitable result is impossible.
+	 * After the first match, keep the original dense encode path.
+	 */
+	if (storage_end && storage_end - out_at <= in_end_safe - nr0) {
+		if (storage_end <= out_at)
+			return LZ4K_STATUS_INCOMPRESSIBLE;
+		search_end = nr0 + (storage_end - out_at) - 1;
+		if (r > search_end)
+			return LZ4K_STATUS_INCOMPRESSIBLE;
+	}
+
 	for (; ; nr0 = r) {
 		const uint8_t *q = 0;
 		uint_fast32_t step = 1 << STEP_LOG2;
@@ -319,10 +336,15 @@ static int encode_any(
 			++r;
 			if (equal4(q = hashed(in0, ht, hash(r), r), r))
 				break;
-			if (unlikely((r += (++step >> STEP_LOG2)) > in_end_safe))
+			if (unlikely((r += (++step >> STEP_LOG2)) > search_end)) {
+				if (search_end != in_end_safe)
+					return LZ4K_STATUS_INCOMPRESSIBLE;
 				return out_tail(out_at, out_end, out, nr0, in_end,
 						NR_LOG2, OFF_LOG2);
+			}
 		}
+		/* Dense path after a real match; preserve legacy encode work. */
+		search_end = in_end_safe;
 		utag = u_32(r - q);
 		r_end = repeat_end(q, r, in_end_safe, in_end);
 		r_bytes_max = u_32(r_end - r);
@@ -352,7 +374,7 @@ int lz4kd_encode_fast(
 	const uint_fast32_t in_max,
 	const uint_fast32_t out_max)
 {
-	return encode_any((uint16_t*)state, in, in + in_max, out, out + out_max);
+	return encode_any((uint16_t*)state, in, in + in_max, out, out + out_max, NULL);
 }
 
 int lz4kd_encode(
@@ -390,6 +412,32 @@ int lz4kd_encode(
 			in_max, out_limit);
 }
 EXPORT_SYMBOL(lz4kd_encode);
+
+/*
+ * AliceLz4 v1: page-only, allocator-aware compression. The existing LZ4KD
+ * format and full one-page encoder bound are retained. storage_limit is
+ * a strict cut-off: a result of this size would occupy a huge zsmalloc
+ * class. Zero tells the ZRAM caller to copy the original page directly.
+ */
+int alice_lz4_encode_page(void *state, const void *in, void *out,
+			  unsigned int storage_limit)
+{
+	const unsigned int page = 1U << BLOCK_4KB_LOG2;
+	int len;
+
+	if (!state || !in || !out || storage_limit <= 1 + TAG_BYTES_MAX ||
+	    storage_limit > page)
+		return LZ4K_STATUS_FAILED;
+	m_set(state, 0, encode_state_bytes_min());
+	*(uint8_t *)out = 0;
+	len = encode_any(state, in, (const uint8_t *)in + page, out,
+			 (uint8_t *)out + page, (uint8_t *)out + storage_limit);
+	if (len > 0 && (unsigned int)len >= storage_limit)
+		return LZ4K_STATUS_INCOMPRESSIBLE;
+	return len;
+}
+EXPORT_SYMBOL(alice_lz4_encode_page);
+
 
 /* maximum encoded size for repeat and non-repeat data if "fast" encoder is used */
 uint_fast32_t lz4kd_encoded_bytes_max(
