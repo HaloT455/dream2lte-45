@@ -105,6 +105,15 @@ int lz4kd_encode(
 	unsigned out_max,
 	unsigned out_limit);
 
+/*
+ * AliceLz4 ECO for ZRAM: exactly 4096-byte input and output buffers,
+ * existing lz4kd workspace and bitstream. A positive result is strictly
+ * below storage_limit; zero means store the original page, with no valid
+ * output; negative is an error. Caller owns both buffers and workspace.
+ */
+int alice_lz4_encode_page(void *state, const void *in, void *out,
+			  unsigned int storage_limit);
+
 int lz4kd_encode2(
 	void *const state,
 	const void *const in,
