@@ -177,8 +177,15 @@ static void eagov_qos_range(struct eagov_policy *ea, unsigned int *low,
 	/* Resolve constraints independently: a missing minimum must not
 	 * discard a valid thermal/QoS maximum (or vice versa).
 	 */
-	if (qos_min >= 0)
-		*low = clamp_val((unsigned int)qos_min, policy->min, policy->max);
+	if (qos_min >= 0) {
+		/* Match ACME: external minimum requests cannot grant OC. */
+		unsigned int floor = (unsigned int)qos_min;
+
+		if (ea->nr_native_states)
+			floor = min(floor,
+				ea->model.states[ea->nr_native_states - 1].frequency);
+		*low = clamp_val(floor, policy->min, policy->max);
+	}
 	if (qos_max >= 0)
 		*high = clamp_val((unsigned int)qos_max, policy->min, policy->max);
 }
@@ -869,7 +876,7 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		"auto_oc=%u allow_oc=%u active=%u bursts=%llu "
 		"native_max_khz=%u modeled_max_khz=%u policy_max_khz=%u "
 		"qos_min_khz=%u qos_max_khz=%u target_khz=%u "
-		"policy_cur_khz=%u max_applied_khz=%u raw_peak=%u\n",
+		"policy_cur_khz=%u max_applied_khz=%u raw_peak=%u raw_qos_min_khz=%d\n",
 		READ_ONCE(eagov_auto_oc), READ_ONCE(eagov_allow_oc),
 		READ_ONCE(ea->oc_active),
 		(unsigned long long)READ_ONCE(ea->oc_entries),
@@ -877,7 +884,8 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		ea->model.states[ea->model.nr_states - 1].frequency,
 		READ_ONCE(ea->policy->max), low, high,
 		READ_ONCE(ea->eng_freq), READ_ONCE(ea->policy->cur),
-		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak));
+		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak),
+		pm_qos_request(ea->qos_min_class));
 }
 
 static ssize_t nexus_budget_show(struct gov_attr_set *set, char *buf)
