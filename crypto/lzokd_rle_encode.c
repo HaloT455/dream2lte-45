@@ -379,4 +379,3 @@ int alice_lzorle_compress(const unsigned char *in, size_t in_len,
 	return lzogeneric1x_1_compress(in, in_len, out, out_len,
 				       wrkmem, LZO_VERSION);
 }
-
