@@ -73,12 +73,14 @@ struct eagov_policy {
 	u64 last_freq_update;
 	u64 ramp_started_ns;
 	unsigned int ramp_goal;
+	bool ramp_step_used;
 	struct nexus_budget oc_budget;
 	struct nexus_modes modes;
 	struct hrtimer oc_timer;
 	u64 oc_entries;
 	bool oc_active;
 	unsigned int last_peak, last_low, last_high;
+	unsigned int last_unboosted_peak, last_oc_peak;
 	unsigned int max_applied_khz;
 	/* Samsung ego_policy org_freq/eng_freq observability. */
 	unsigned int org_freq;
@@ -93,7 +95,7 @@ struct eagov_cpu {
 	struct update_util_data hook;
 	struct eagov_policy *policy;
 	u64 time;
-	unsigned int util;
+	unsigned int util, raw_util;
 	bool valid;
 	struct eagov_iowait iowait;
 };
@@ -537,17 +539,23 @@ put_node:
 }
 
 static unsigned int eagov_read_util(struct eagov_policy *ea, u64 time,
-				    unsigned int flags)
+				    unsigned int flags, unsigned int *raw)
 {
 	struct rq *rq = cpu_rq(smp_processor_id());
 	unsigned int capacity =
 		ea->model.states[ea->model.nr_states - 1].capacity;
-	unsigned long util, rt;
+	unsigned long util, unboosted, rt;
 	s64 delta;
 	bool pelt = true;
 
-	if (flags & SCHED_CPUFREQ_DL)
+	/* Do not treat an Android boost or synthetic DL maximum as load.
+	 * Keep the original boosted/DL demand for native OPP selection.
+	 */
+	unboosted = cpu_util_freq(smp_processor_id());
+	if (flags & SCHED_CPUFREQ_DL) {
+		*raw = min_t(unsigned long, unboosted, capacity);
 		return capacity;
+	}
 #ifdef CONFIG_SCHED_WALT
 	pelt = !sysctl_sched_use_walt_cpu_util || walt_disabled;
 #endif
@@ -556,8 +564,11 @@ static unsigned int eagov_read_util(struct eagov_policy *ea, u64 time,
 		sched_avg_update(rq);
 		delta = max_t(s64, time - rq->age_stamp, 0);
 		rt = div64_u64(rq->rt_avg, sched_avg_period() + delta);
-		util += (rt * capacity) >> SCHED_CAPACITY_SHIFT;
+		rt = (rt * capacity) >> SCHED_CAPACITY_SHIFT;
+		util += rt;
+		unboosted += rt;
 	}
+	*raw = min_t(unsigned long, unboosted, capacity);
 	return min_t(unsigned long, util, capacity);
 }
 
@@ -584,7 +595,8 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	struct eagov_energy_choice choice;
 	struct ego_cpu_work cpus[NR_CPUS];
 	struct ego_workload work = { .cpus = cpus };
-	unsigned int cpu, low, high, raw_peak = 0, native;
+	unsigned int cpu, low, high, boosted_peak = 0, native;
+	unsigned int raw_peak = 0, oc_peak = 0;
 	s64 window = eagov_sample_window();
 
 	for_each_cpu(cpu, ea->policy->cpus) {
@@ -601,7 +613,15 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 		bool fresh = sample->valid && age >= -window && age <= window;
 
 		input->util = fresh ? sample->util : 0;
-		raw_peak = max(raw_peak, input->util);
+		boosted_peak = max(boosted_peak, input->util);
+		if (fresh) {
+			raw_peak = max(raw_peak, sample->raw_util);
+			/* A positive boost must not buy OC; a negative one
+			 * must not be overridden either. Compare per CPU.
+			 */
+			oc_peak = max(oc_peak,
+				min(input->util, sample->raw_util));
+		}
 		if (!fresh) {
 			sample->valid = false;
 			sample->iowait.boost = 0;
@@ -628,19 +648,21 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	 */
 	eagov_qos_range(ea, &low, &high);
 	/* A storage wakeup alone must not arm an automatic OC burst. */
-	eagov_update_auto_oc(ea, time, raw_peak, high);
+	eagov_update_auto_oc(ea, time, oc_peak, high);
 	high = eagov_limit_oc(ea, high);
 	native = ea->model.states[ea->nr_native_states - 1].capacity;
-	nexus_mode_sample(&ea->modes, ktime_get_ns(), raw_peak, work.peak,
+	nexus_mode_sample(&ea->modes, ktime_get_ns(), boosted_peak, work.peak,
 			  native, ea->oc_active);
 	work.org_freq = ego_map_util_freq_8895(
 		work.peak,
 		ea->model.states[ea->model.nr_states - 1].frequency,
 		ea->model.states[ea->model.nr_states - 1].capacity,
 		nexus_mode_margin(ea->modes.mode,
-			(u64)raw_peak * 100 >= (u64)native * 80));
+			(u64)boosted_peak * 100 >= (u64)native * 80));
 	ea->last_scan = time;
-	ea->last_peak = raw_peak;
+	ea->last_peak = boosted_peak;
+	ea->last_unboosted_peak = raw_peak;
+	ea->last_oc_peak = oc_peak;
 	ea->last_low = low;
 	ea->last_high = high;
 	choice = ego_find_energy_freq(&ea->model, &work, low, high);
@@ -733,7 +755,7 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 {
 	struct eagov_cpu *sample = container_of(hook, struct eagov_cpu, hook);
 	struct eagov_policy *ea = sample->policy;
-	unsigned int util = eagov_read_util(ea, time, flags);
+	unsigned int raw, util = eagov_read_util(ea, time, flags, &raw);
 
 	raw_spin_lock(&ea->lock);
 	eagov_iowait_update(&sample->iowait, time,
@@ -741,6 +763,7 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 		ea->model.states[ea->nr_native_states - 1].capacity,
 		TICK_NSEC);
 	sample->util = util;
+	sample->raw_util = raw;
 	sample->time = time;
 	sample->valid = true;
 	if (ea->enabled && (eagov_should_scan(ea, time, util, flags) ||
@@ -750,9 +773,9 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 }
 
 /*
- * Traverse adjacent existing model OPPs for ordinary demand, in either
- * direction. No sleeps or invented OPP entries. Bound the staging window
- * across worker requeues to 2 ms, not a dwell at every frequency.
+ * Use at most one adjacent intermediate OPP per ordinary target.
+ * Preserve all valid OPPs and the existing 2 ms total staging deadline.
+ * A rapid load change need not traverse the full frequency table.
  * Urgent demand, QoS changes, a revoked OC lease, and unknown hardware
  * state go directly to the revalidated final target.
  */
@@ -765,9 +788,10 @@ static unsigned int eagov_transition_state(struct eagov_policy *ea,
 	if (ea->ramp_goal != state || now < ea->ramp_started_ns) {
 		ea->ramp_goal = state;
 		ea->ramp_started_ns = now;
+		ea->ramp_step_used = false;
 	}
 
-	if (previous == EAGOV_NO_STATE || previous == state ||
+	if (ea->ramp_step_used || previous == EAGOV_NO_STATE || previous == state ||
 	    ea->modes.mode == NEXUS_ENERGY_AWARE ||
 	    ea->modes.mode == NEXUS_PERFORMANCE_BURST ||
 	    READ_ONCE(ea->policy->cur) != ea->model.states[previous].frequency ||
@@ -815,6 +839,8 @@ static void eagov_work(struct kthread_work *work)
 		}
 		previous = ea->applied_state;
 		state = eagov_transition_state(ea, state, previous);
+		if (state != ea->target_state)
+			ea->ramp_step_used = true;
 		frequency = ea->model.states[state].frequency;
 		eagov_qos_range(ea, &low, &high);
 		high = eagov_limit_oc(ea, high);
@@ -925,7 +951,8 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		"auto_oc=%u allow_oc=%u active=%u bursts=%llu "
 		"native_max_khz=%u modeled_max_khz=%u policy_max_khz=%u "
 		"qos_min_khz=%u qos_max_khz=%u target_khz=%u "
-		"policy_cur_khz=%u max_applied_khz=%u raw_peak=%u raw_qos_min_khz=%d\n",
+		"policy_cur_khz=%u max_applied_khz=%u raw_peak=%u raw_qos_min_khz=%d "
+		"boosted_peak=%u oc_peak=%u\n",
 		READ_ONCE(eagov_auto_oc), READ_ONCE(eagov_allow_oc),
 		READ_ONCE(ea->oc_active),
 		(unsigned long long)READ_ONCE(ea->oc_entries),
@@ -933,8 +960,9 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		ea->model.states[ea->model.nr_states - 1].frequency,
 		READ_ONCE(ea->policy->max), low, high,
 		READ_ONCE(ea->eng_freq), READ_ONCE(ea->policy->cur),
-		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak),
-		pm_qos_request(ea->qos_min_class));
+		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_unboosted_peak),
+		pm_qos_request(ea->qos_min_class), READ_ONCE(ea->last_peak),
+		READ_ONCE(ea->last_oc_peak));
 }
 
 /* Cumulative counters for the current governor activation, not residency. */
@@ -1222,6 +1250,7 @@ static int eagov_start(struct cpufreq_policy *policy)
 	ea->oc_active = false;
 	ea->max_applied_khz = 0;
 	ea->last_peak = ea->last_low = ea->last_high = 0;
+	ea->last_unboosted_peak = ea->last_oc_peak = 0;
 	ea->org_freq = 0;
 	ea->eng_freq = 0;
 	for_each_cpu(cpu, policy->cpus) {
