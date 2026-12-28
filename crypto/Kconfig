@@ -1570,6 +1570,14 @@ config CRYPTO_LZ4KD
 	help
 	  LZ4KD CPU page compression for 4 KiB ZRAM pages.
 
+config CRYPTO_LZOKD_RLE
+	bool "ALICE LZOKD-RLE adaptive RAM page compression"
+	depends on ARM64_4K_PAGES && !CPU_BIG_ENDIAN
+	select CRYPTO_LZ4KD
+	help
+	  Experimental page codec choosing LZ4KD or private LZO-RLE from
+	  sampled zero runs. RAM-only; not a persistent storage format.
+
 comment "Random Number Generation"
 
 config CRYPTO_ANSI_CPRNG
