@@ -21,6 +21,14 @@ config ZRAM_DEF_COMP_LZ4KD
 	help
 	  Select true LZ4KD before new ZRAM devices initialize.
 
+config ZRAM_DEF_COMP_LZOKD_RLE
+	bool "Use LZOKD-RLE as the default zram compressor (experimental)"
+	depends on ZRAM_DEF_COMP_LZ4KD
+	select CRYPTO_LZOKD_RLE
+	help
+	  Select the new codec before ZRAM initialization. LZ4KD remains
+	  available. Never switch a live swap device to change compressors.
+
 config ZRAM_WRITEBACK
        bool "Write back incompressible page to backing device"
        depends on ZRAM

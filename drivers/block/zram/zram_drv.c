@@ -41,6 +41,7 @@ static DEFINE_MUTEX(zram_index_mutex);
 
 static int zram_major;
 static const char *default_compressor =
+	IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZOKD_RLE) ? "lzokd-rle" :
 	IS_ENABLED(CONFIG_ZRAM_DEF_COMP_LZ4KD) ? "lz4kd" : "lz4";
 
 /* Module params (documentation at end) */
