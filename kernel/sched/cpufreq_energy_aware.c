@@ -32,6 +32,19 @@
 #include "energy_aware_idle.h"
 #include "energy_aware_iowait.h"
 #include "alice_nexus_budget.h"
+#include "alice_nexus_fusion.h"
+#include "tune.h"
+
+/* Exynos8895 adapter. The fusion math is reusable with other capacity
+ * models and event sources; this profile does not define hardware OPPs.
+ */
+static const struct nexus_fusion_profile nexus_exynos8895 = {
+	.lead_div = 8,
+	.rise_div = 16,
+	.eco_div = 8,
+	.prediction_ns = 8000000ULL,
+	.eco_scan_ns = 8000000ULL,
+};
 
 unsigned long boosted_cpu_util(int cpu);
 
@@ -72,6 +85,8 @@ struct eagov_policy {
 	u64 oc_entries;
 	bool oc_active;
 	unsigned int last_peak, last_low, last_high;
+	unsigned int last_demand, last_effective;
+	u64 forecast_scans, eco_skips, urgent_rises;
 	unsigned int max_applied_khz;
 	/* Samsung ego_policy org_freq/eng_freq observability. */
 	unsigned int org_freq;
@@ -86,7 +101,7 @@ struct eagov_cpu {
 	struct update_util_data hook;
 	struct eagov_policy *policy;
 	u64 time;
-	unsigned int util;
+	unsigned int util, demand;
 	bool valid;
 	struct eagov_iowait iowait;
 };
@@ -534,6 +549,40 @@ static unsigned int eagov_read_util(struct eagov_policy *ea, u64 time,
 	return min_t(unsigned long, util, capacity);
 }
 
+/* Read only the local rq in its scheduler update callback. WALT's
+ * current and cumulative runnable sums use the same full-window scale
+ * as cpu_util_freq(). PELT, DL and negative SchedTune stay unchanged.
+ */
+static unsigned int eagov_read_demand(struct eagov_policy *ea,
+		unsigned int util, unsigned int flags)
+{
+#ifdef CONFIG_SCHED_WALT
+	int cpu = smp_processor_id();
+	struct rq *rq = cpu_rq(cpu);
+	unsigned int native = ea->model.states[ea->nr_native_states - 1].capacity;
+	unsigned int divisor, observed, queued_util = 0, runnable;
+
+	if ((flags & SCHED_CPUFREQ_DL) || READ_ONCE(walt_disabled) ||
+	    !READ_ONCE(sysctl_sched_use_walt_cpu_util) ||
+	    util >= native || schedtune_cpu_boost(cpu) < 0)
+		return util;
+	runnable = rq->nr_running;
+	divisor = READ_ONCE(walt_ravg_window) >> SCHED_CAPACITY_SHIFT;
+	if (!divisor || !runnable)
+		return util;
+	observed = min_t(u64, div64_u64(rq->curr_runnable_sum, divisor),
+			  native);
+	if (runnable >= 2 && observed >= util &&
+	    observed >= max(1U, native / nexus_exynos8895.rise_div))
+		queued_util = min_t(u64, div64_u64(rq->cumulative_runnable_avg,
+						  divisor), native);
+	return nexus_walt_demand(&nexus_exynos8895, util, observed,
+				queued_util, native, runnable);
+#else
+	return util;
+#endif
+}
+
 static u64 eagov_sample_window(void)
 {
 #ifdef CONFIG_SCHED_WALT
@@ -558,6 +607,7 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	struct ego_cpu_work cpus[NR_CPUS];
 	struct ego_workload work = { .cpus = cpus };
 	unsigned int cpu, low, high, raw_peak = 0, native;
+	unsigned int demand_peak = 0, io_peak = 0;
 	s64 window = eagov_sample_window();
 
 	for_each_cpu(cpu, ea->policy->cpus) {
@@ -572,9 +622,14 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 		 */
 		s64 age = (s64)(time - sample->time);
 		bool fresh = sample->valid && age >= -window && age <= window;
+		unsigned int demand;
 
 		input->util = fresh ? sample->util : 0;
 		raw_peak = max(raw_peak, input->util);
+		demand = input->util;
+		if (fresh && nexus_prediction_fresh(&nexus_exynos8895, age))
+			demand = max(demand, sample->demand);
+		demand_peak = max(demand_peak, demand);
 		if (!fresh) {
 			sample->valid = false;
 			sample->iowait.boost = 0;
@@ -588,6 +643,8 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 				input->util,
 				ea->model.states[ea->nr_native_states - 1].capacity);
 		}
+		io_peak = max(io_peak, input->util);
+		input->util = max(input->util, demand);
 		input->clkoff_ratio = ego_compute_cpu_idle_ratio(cpu);
 		work.peak = max(work.peak, input->util);
 	}
@@ -604,7 +661,8 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	eagov_update_auto_oc(ea, time, raw_peak, high);
 	high = eagov_limit_oc(ea, high);
 	native = ea->model.states[ea->nr_native_states - 1].capacity;
-	nexus_mode_sample(&ea->modes, ktime_get_ns(), raw_peak, work.peak,
+	/* A forecast is not an I/O boost, and cannot grant OC. */
+	nexus_mode_sample(&ea->modes, ktime_get_ns(), raw_peak, io_peak,
 			  native, ea->oc_active);
 	work.org_freq = ego_map_util_freq_8895(
 		work.peak,
@@ -614,6 +672,10 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 			(u64)raw_peak * 100 >= (u64)native * 80));
 	ea->last_scan = time;
 	ea->last_peak = raw_peak;
+	ea->last_demand = demand_peak;
+	ea->last_effective = work.peak;
+	if (demand_peak > raw_peak)
+		ea->forecast_scans++;
 	ea->last_low = low;
 	ea->last_high = high;
 	choice = ego_find_energy_freq(&ea->model, &work, low, high);
@@ -652,21 +714,50 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 
 /* Bound repeated full model scans, but never delay DL, QoS or a sharp rise. */
 static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
-			      unsigned int util, unsigned int flags)
+			      unsigned int util, unsigned int demand,
+			      unsigned int flags)
 {
 	unsigned int low, high;
+	unsigned int native = ea->model.states[ea->nr_native_states - 1].capacity;
 	unsigned int threshold = max(1U,
 		ea->model.states[ea->model.nr_states - 1].capacity / 16U);
+	u64 interval = nexus_mode_scan_ns(ea->modes.mode);
 	s64 elapsed = (s64)(time - ea->last_scan);
 
 	eagov_qos_range(ea, &low, &high);
 	high = eagov_limit_oc(ea, high);
-	return !ea->last_scan || elapsed < 0 ||
-		elapsed >= (s64)nexus_mode_scan_ns(ea->modes.mode) ||
-		(flags & SCHED_CPUFREQ_DL) ||
-		low != ea->last_low || high != ea->last_high ||
-		ea->target_state == EAGOV_NO_STATE ||
-		(util > ea->last_peak && util - ea->last_peak >= threshold);
+	if (!ea->last_scan || elapsed < 0 ||
+	    (flags & SCHED_CPUFREQ_DL) ||
+	    low != ea->last_low || high != ea->last_high ||
+	    ea->target_state == EAGOV_NO_STATE ||
+	    (util > ea->last_peak && util - ea->last_peak >= threshold))
+		return true;
+
+	/* A real, locally observed WALT rise can wake the same energy
+	 * selector early; no extra timer, no second frequency controller.
+	 */
+	if (demand > util &&
+	    nexus_demand_rise(&nexus_exynos8895, ea->last_demand, demand,
+			native, ea->model.states[ea->target_state].capacity)) {
+		ea->urgent_rises++;
+		return true;
+	}
+
+	/* Only coalesce a confirmed quiet lowest-OPP state, not pending
+	 * work, QoS changes, OC, busy cores, or a down transition.
+	 */
+	if (ea->modes.mode == NEXUS_ECO && !ea->oc_active && !ea->queued &&
+	    ea->target_state == 0 && ea->applied_state == 0 &&
+	    ea->policy->cur == ea->model.states[0].frequency &&
+	    low <= ea->policy->cur && ea->policy->cur <= high &&
+	    ea->last_effective <= native / nexus_exynos8895.eco_div &&
+	    demand <= native / nexus_exynos8895.eco_div &&
+	    elapsed >= (s64)interval &&
+	    elapsed < (s64)nexus_exynos8895.eco_scan_ns) {
+		ea->eco_skips++;
+		return false;
+	}
+	return elapsed >= (s64)interval;
 }
 
 /* A pending native I/O boost that exceeds the current modeled target
@@ -688,6 +779,7 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 	struct eagov_cpu *sample = container_of(hook, struct eagov_cpu, hook);
 	struct eagov_policy *ea = sample->policy;
 	unsigned int util = eagov_read_util(ea, time, flags);
+	unsigned int demand = eagov_read_demand(ea, util, flags);
 
 	raw_spin_lock(&ea->lock);
 	eagov_iowait_update(&sample->iowait, time,
@@ -695,9 +787,10 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 		ea->model.states[ea->nr_native_states - 1].capacity,
 		TICK_NSEC);
 	sample->util = util;
+	sample->demand = demand;
 	sample->time = time;
 	sample->valid = true;
-	if (ea->enabled && (eagov_should_scan(ea, time, util, flags) ||
+	if (ea->enabled && (eagov_should_scan(ea, time, util, demand, flags) ||
 			    eagov_iowait_needs_scan(ea, &sample->iowait)))
 		eagov_request(ea, time);
 	raw_spin_unlock(&ea->lock);
@@ -861,6 +954,29 @@ static ssize_t nexus_mode_show(struct gov_attr_set *set, char *buf)
 		(unsigned long long)modes.scans[NEXUS_PERFORMANCE_BURST]);
 }
 
+/* Read-only observation of the fused decision path (not measured energy). */
+static ssize_t fusion_stats_show(struct gov_attr_set *set, char *buf)
+{
+	struct eagov_policy *ea = eagov_from_attrs(set);
+	unsigned long flags;
+	unsigned int raw, demand, effective;
+	u64 forecasts, skips, rises;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	raw = ea->last_peak;
+	demand = ea->last_demand;
+	effective = ea->last_effective;
+	forecasts = ea->forecast_scans;
+	skips = ea->eco_skips;
+	rises = ea->urgent_rises;
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	return scnprintf(buf, PAGE_SIZE,
+		"raw_peak=%u walt_demand_peak=%u effective_peak=%u "
+		"forecast_scans=%llu eco_skips=%llu urgent_rises=%llu\n",
+		raw, demand, effective, (unsigned long long)forecasts,
+		(unsigned long long)skips, (unsigned long long)rises);
+}
+
 static ssize_t energy_state_show(struct gov_attr_set *set, char *buf)
 {
 	struct eagov_policy *ea = eagov_from_attrs(set);
@@ -936,6 +1052,7 @@ static struct governor_attr eng_freq = __ATTR_RO(eng_freq);
 static struct governor_attr oc_status = __ATTR_RO(oc_status);
 static struct governor_attr nexus_budget = __ATTR_RO(nexus_budget);
 static struct governor_attr nexus_mode = __ATTR_RO(nexus_mode);
+static struct governor_attr fusion_stats = __ATTR_RO(fusion_stats);
 static struct governor_attr energy_delta = __ATTR_RO(energy_delta);
 static struct governor_attr energy_steps = __ATTR_RO(energy_steps);
 static struct governor_attr predicted_energy = __ATTR_RO(predicted_energy);
@@ -949,6 +1066,7 @@ static struct attribute *eagov_attributes[] = {
 	&oc_status.attr,
 	&nexus_budget.attr,
 	&nexus_mode.attr,
+	&fusion_stats.attr,
 	&energy_delta.attr,
 	&energy_steps.attr,
 	&predicted_energy.attr,
@@ -1063,6 +1181,8 @@ static int eagov_start(struct cpufreq_policy *policy)
 
 	raw_spin_lock_irqsave(&ea->lock, flags);
 	nexus_mode_restart(&ea->modes);
+	ea->last_demand = ea->last_effective = 0;
+	ea->forecast_scans = ea->eco_skips = ea->urgent_rises = 0;
 	raw_spin_unlock_irqrestore(&ea->lock, flags);
 
 	ea->target_state = EAGOV_NO_STATE;

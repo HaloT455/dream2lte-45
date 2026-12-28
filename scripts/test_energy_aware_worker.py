@@ -29,6 +29,8 @@ PREAMBLE = r'''
 typedef uint64_t u64;
 typedef int64_t s64;
 #include "alice_nexus_budget.h"
+#include "alice_nexus_fusion.h"
+
 #include "linux/alice_nexus_modes.h"
 struct hrtimer { u64 deadline; };
 enum hrtimer_restart { HRTIMER_NORESTART };
@@ -48,6 +50,18 @@ static int hrtimer_try_to_cancel(struct hrtimer *t) {
 #define SCHED_CPUFREQ_DL 1
 #define TICK_NSEC 4000000ULL
 #define READ_ONCE(x) (x)
+#define CONFIG_SCHED_WALT 1
+#define SCHED_CAPACITY_SHIFT 10
+#define min_t(type, a, b) ((type)(a)<(type)(b)?(type)(a):(type)(b))
+struct rq { u64 curr_runnable_sum, cumulative_runnable_avg; unsigned int nr_running; };
+static struct rq local_rq;
+static unsigned int walt_ravg_window = 20000000;
+static bool walt_disabled, sysctl_sched_use_walt_cpu_util = true;
+static int test_boost;
+static int smp_processor_id(void) { return 0; }
+static struct rq *cpu_rq(int cpu) { return &local_rq; }
+static int schedtune_cpu_boost(int cpu) { return test_boost; }
+static u64 div64_u64(u64 n, u64 d) { return n/d; }
 static bool eagov_allow_oc, eagov_auto_oc;
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
 #define max(a, b) ((a) > (b) ? (a) : (b))
@@ -71,6 +85,8 @@ struct eagov_policy {
     struct kthread_worker worker;
     unsigned int target_state, applied_state, org_freq, eng_freq;
     unsigned int nr_native_states, last_peak, last_low, last_high;
+    unsigned int last_demand, last_effective;
+    u64 forecast_scans, eco_skips, urgent_rises;
     u64 last_scan, last_freq_update;
     struct nexus_budget oc_budget;
     struct nexus_modes modes;
@@ -82,7 +98,7 @@ struct eagov_policy {
     s64 power_delta;
     bool enabled, queued;
 };
-struct eagov_cpu { u64 time; unsigned int util; bool valid; struct eagov_iowait iowait; };
+struct eagov_cpu { u64 time; unsigned int util, demand; bool valid; struct eagov_iowait iowait; };
 static struct eagov_cpu eagov_cpus[NR_CPUS];
 static struct eagov_policy state;
 static struct cpufreq_policy policy;
@@ -238,18 +254,18 @@ int main(void) {
 
     reset(); eagov_allow_oc = false;
     request(300); drain(); assert(last_applied == 200);
-    assert(!eagov_should_scan(&state, now, 300, 0));
-    assert(eagov_should_scan(&state, now, 300, SCHED_CPUFREQ_DL));
-    assert(eagov_should_scan(&state, now + EAGOV_SCAN_NS, 300, 0));
+    assert(!eagov_should_scan(&state, now, 300, 300, 0));
+    assert(eagov_should_scan(&state, now, 300, 300, SCHED_CPUFREQ_DL));
+    assert(eagov_should_scan(&state, now + EAGOV_SCAN_NS, 300, 300, 0));
     eagov_allow_oc = true;
-    assert(eagov_should_scan(&state, now, 300, 0));
+    assert(eagov_should_scan(&state, now, 300, 300, 0));
     request(300); drain(); assert(last_applied == 300);
     eagov_allow_oc = false; qos_max = 100;
-    assert(eagov_should_scan(&state, now, 300, 0));
+    assert(eagov_should_scan(&state, now, 300, 300, 0));
     request(300); drain(); assert(last_applied == 100);
     reset(); request(40); drain();
-    assert(!eagov_should_scan(&state, now, 41, 0));
-    assert(eagov_should_scan(&state, now, 100, 0));
+    assert(!eagov_should_scan(&state, now, 41, 41, 0));
+    assert(eagov_should_scan(&state, now, 100, 100, 0));
     reset(); eagov_allow_oc = false; eagov_auto_oc = true;
     request(200); drain(); assert(last_applied == 200 && !state.oc_active);
     now += NEXUS_DEMAND_NS; request(200); drain();
@@ -394,16 +410,24 @@ int main(void) {
     request_at(20, 32000000ULL); drain();
     assert(state.modes.mode == NEXUS_ECO);
     assert(state.modes.scans[NEXUS_ECO] == 1);
-    assert(!eagov_should_scan(&state, now + 1000000ULL, 20, 0));
-    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 0));
-    assert(eagov_should_scan(&state, now, 160, 0)); /* immediate rise */
-    assert(eagov_should_scan(&state, now, 20, SCHED_CPUFREQ_DL));
+    assert(!eagov_should_scan(&state, now + 1000000ULL, 20, 20, 0));
+    assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 20, 0));
+    assert(state.eco_skips == 1);
+    assert(eagov_should_scan(&state, now + 8000000ULL, 20, 20, 0));
+    qos_min = 200;
+    assert(eagov_should_scan(&state, now + 1000000ULL, 20, 20, 0));
+    qos_min = 0;
+    state.queued = true;
+    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 20, 0));
+    state.queued = false;
+    assert(eagov_should_scan(&state, now, 160, 160, 0)); /* immediate rise */
+    assert(eagov_should_scan(&state, now, 20, 20, SCHED_CPUFREQ_DL));
     struct eagov_iowait eco_io = {.pending=true, .boost=50};
     assert(eagov_iowait_needs_scan(&state,&eco_io));
     request_at(130, 34000000ULL); drain();
     assert(state.modes.mode == NEXUS_ENERGY_AWARE);
-    assert(!eagov_should_scan(&state, now+1000000ULL,130,0));
-    assert(eagov_should_scan(&state, now+2000000ULL,130,0));
+    assert(!eagov_should_scan(&state, now+1000000ULL, 130, 130, 0));
+    assert(eagov_should_scan(&state, now+2000000ULL, 130, 130, 0));
     request_at(105, 36000000ULL); drain();
     assert(state.modes.mode == NEXUS_ENERGY_AWARE); /* 50% exit threshold */
     request_at(90, 38000000ULL); drain();
@@ -437,15 +461,75 @@ int main(void) {
     nexus_mode_restart(&m);
     assert(m.mode==NEXUS_BALANCED && !m.low_tracking);
 
+    /* The actual local-rq adapter uses full-window normalized WALT data.
+     * No WALT prediction for PELT, disabled WALT, DL, negative SchedTune,
+     * empty queues or invalid window divisors.
+     */
+    reset();
+    unsigned int div=walt_ravg_window >> SCHED_CAPACITY_SHIFT;
+    local_rq=(struct rq){.curr_runnable_sum=40ULL*div,
+                         .cumulative_runnable_avg=180ULL*div,.nr_running=2};
+    assert(eagov_read_demand(&state,20,0)==65);
+    assert(eagov_read_demand(&state,20,SCHED_CPUFREQ_DL)==20);
+    walt_disabled=true; assert(eagov_read_demand(&state,20,0)==20); walt_disabled=false;
+    sysctl_sched_use_walt_cpu_util=false;
+    assert(eagov_read_demand(&state,20,0)==20); sysctl_sched_use_walt_cpu_util=true;
+    test_boost=-1; assert(eagov_read_demand(&state,20,0)==20); test_boost=0;
+    local_rq.nr_running=0; assert(eagov_read_demand(&state,20,0)==20);
+    local_rq.nr_running=1; assert(eagov_read_demand(&state,20,0)==40);
+    walt_ravg_window=0; assert(eagov_read_demand(&state,20,0)==20);
+    walt_ravg_window=20000000;
+
+    /* Portable fusion core: capacity-scale invariance, no forced OPP,
+     * no amplified stale history, no forecast-generated OC lease.
+     */
+    const struct nexus_fusion_profile *p = &nexus_exynos8895;
+    assert(nexus_walt_demand(p,20,40,180,200,2)==65);
+    assert(nexus_walt_demand(p,20,40,180,200,1)==40);
+    assert(nexus_walt_demand(p,50,40,180,200,3)==50);
+    assert(nexus_walt_demand(p,240,200,200,200,3)==240);
+    assert(nexus_walt_demand(p,20,195,5000,200,2)==200);
+    assert(nexus_walt_demand(p,20,195,5000,200,0)==20);
+    assert(nexus_walt_demand(p,100,200,900,1000,2)==325);
+    assert(nexus_prediction_fresh(p,8000000));
+    assert(nexus_prediction_fresh(p,-8000000));
+    assert(!nexus_prediction_fresh(p,8000001));
+    assert(!nexus_prediction_fresh(p,-8000001));
+    for (unsigned int native=1; native<=1024; native*=2)
+        for (unsigned int base=0; base<=native; base+=native/8+1)
+            for (unsigned int obs=0; obs<=native; obs+=native/8+1) {
+                unsigned int d=nexus_walt_demand(p,base,obs,native*2,native,3);
+                assert(d>=base && d>=obs && d<=native);
+                assert(d<=max(base,obs)+native/8);
+            }
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    request(40); drain();
+    assert(eagov_should_scan(&state, now, 40, 180, 0));
+    assert(state.urgent_rises==1);
+    eagov_cpus[0].demand=200;
+    request(40); drain();
+    assert(state.last_peak==40 && state.last_demand==200 &&
+           state.last_effective==200 && state.forecast_scans==1);
+    assert(last_applied==200 && !state.oc_active);
+    request(40); drain();
+    assert(!state.oc_active && state.oc_entries==0);
+    reset(); mask=3;
+    eagov_cpus[1]=(struct eagov_cpu){.time=10000000ULL,.util=40,.demand=200,.valid=true};
+    request_at(40,18000000ULL); drain();
+    assert(state.last_peak==40 && state.last_demand==200);
+    request_at(40,18000001ULL); drain();
+    assert(state.last_peak==40 && state.last_demand==40 && eagov_cpus[1].valid);
+    puts("PASS: NX46 fused WALT demand, urgent event path, portable capacity, Eco coalescing and no prediction OC");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
+names = ("eagov_read_demand", "eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
-code = PREAMBLE + defines + "\n" + "\n".join(function(source, name) for name in names) + TESTS
+profile = re.search(r"static const struct nexus_fusion_profile nexus_exynos8895 = \{.*?\n\};", source, re.S).group()
+code = PREAMBLE + defines + "\n" + profile + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
     test = Path(tmp) / "test.c"
     binary = Path(tmp) / "test"
