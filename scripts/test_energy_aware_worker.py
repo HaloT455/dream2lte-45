@@ -59,6 +59,23 @@ static bool is_battery_saver_on(void) { return mock_battery_saver; }
 #define per_cpu(name, cpu) (name[cpu])
 #define for_each_cpu(cpu, mask) for (cpu = 0; cpu < NR_CPUS; cpu++) if (*(mask) & (1U << cpu))
 static unsigned int cpumask_weight(const unsigned int *mask) { return __builtin_popcount(*mask); }
+#define CONFIG_SCHED_WALT
+#define SCHED_CAPACITY_SHIFT 10
+#define min_t(type, a, b) min((type)(a), (type)(b))
+#define max_t(type, a, b) max((type)(a), (type)(b))
+struct rq { u64 age_stamp, rt_avg; };
+static struct rq mock_rq;
+static unsigned long mock_raw_util, mock_boosted_util;
+static bool walt_disabled;
+static unsigned int sysctl_sched_use_walt_cpu_util = 1;
+static int smp_processor_id(void) { return 0; }
+static struct rq *cpu_rq(int cpu) { return &mock_rq; }
+static unsigned long cpu_util_freq(int cpu) { return mock_raw_util; }
+static unsigned long boosted_cpu_util(int cpu) { return mock_boosted_util; }
+static void sched_avg_update(struct rq *rq) {}
+static u64 sched_avg_period(void) { return 1000; }
+static u64 div64_u64(u64 x, u64 y) { return x/y; }
+
 struct cpufreq_policy { unsigned int min, max, cur; unsigned int *cpus; };
 struct irq_work { int dummy; };
 struct kthread_work { int dummy; };
@@ -75,8 +92,10 @@ struct eagov_policy {
     unsigned int applied_low, applied_high;
     u64 worker_runs, driver_calls, driver_skipped, driver_mismatch, driver_errors;
     unsigned int nr_native_states, last_peak, last_low, last_high;
+    unsigned int last_unboosted_peak, last_oc_peak;
     u64 last_scan, last_freq_update, ramp_started_ns;
     unsigned int ramp_goal;
+    bool ramp_step_used;
     struct nexus_budget oc_budget;
     struct nexus_modes modes;
     struct hrtimer oc_timer;
@@ -87,7 +106,7 @@ struct eagov_policy {
     s64 power_delta;
     bool enabled, queued;
 };
-struct eagov_cpu { u64 time; unsigned int util; bool valid; struct eagov_iowait iowait; };
+struct eagov_cpu { u64 time; unsigned int util, raw_util; bool valid; struct eagov_iowait iowait; };
 static struct eagov_cpu eagov_cpus[NR_CPUS];
 static struct eagov_policy state;
 static struct cpufreq_policy policy;
@@ -152,16 +171,18 @@ static void reset(void) {
     nexus_budget_reset(&state.oc_budget, now);
     state.oc_budget.credit = NEXUS_MAX_NS; /* rested device */
 }
-static void request(unsigned int util) {
+static void request_split(unsigned int util, unsigned int raw) {
     unsigned long flags;
     raw_spin_lock_irqsave(&state.lock, flags);
     now += 10000000ULL;
     eagov_cpus[0].time = now;
     eagov_cpus[0].util = util;
+    eagov_cpus[0].raw_util = raw;
     eagov_cpus[0].valid = true;
     eagov_request(&state, eagov_cpus[0].time);
     raw_spin_unlock_irqrestore(&state.lock, flags);
 }
+static void request(unsigned int util) { request_split(util, util); }
 static void request_at(unsigned int util, u64 time) {
     assert(time >= 10000000ULL);
     now = time - 10000000ULL;
@@ -204,7 +225,7 @@ int main(void) {
     assert(state.power_delta == 150); request(40); drain(); assert(state.power_delta == -150);
 
     reset(); mask = 3;
-    eagov_cpus[1] = (struct eagov_cpu){.time = 5, .util = 270, .valid = true};
+    eagov_cpus[1] = (struct eagov_cpu){.time = 5, .util = 270, .raw_util = 270, .valid = true};
     request(40); assert(state.target_state == 2); drain();
     now = 30000000; request(40); drain(); assert(state.target_state == 0); /* stale peer */
     policy.max = 200; request(300); drain(); assert(last_applied == 200); /* thermal */
@@ -221,7 +242,7 @@ int main(void) {
      */
     reset(); mask = 3;
     eagov_cpus[1] = (struct eagov_cpu){
-        .time = 30000000ULL, .util = 120, .valid = true
+        .time = 30000000ULL, .util = 120, .raw_util = 120, .valid = true
     };
     request_at(40, 10000000ULL); drain();
     assert(state.last_peak == 120 && eagov_cpus[1].valid);
@@ -231,7 +252,7 @@ int main(void) {
     request_at(40, 40000000ULL); drain();
     assert(state.last_peak == 40 && last_applied == 100);
     eagov_cpus[1] = (struct eagov_cpu){
-        .time = 40000000ULL, .util = 120, .valid = true
+        .time = 40000000ULL, .util = 120, .raw_util = 120, .valid = true
     };
     request_at(40, 60000000ULL); drain();
     assert(state.last_peak == 120 && eagov_cpus[1].valid);
@@ -390,7 +411,7 @@ int main(void) {
      */
     reset(); mask = 3;
     eagov_cpus[1] = (struct eagov_cpu){
-        .time = 10000000ULL, .util = 120, .valid = true,
+        .time = 10000000ULL, .util = 120, .raw_util = 120, .valid = true,
         .iowait = { .last_update = 10000000ULL, .boost = 200,
                     .pending = true, .initialized = true }
     };
@@ -568,26 +589,25 @@ int main(void) {
     state.modes.mode = NEXUS_PERFORMANCE_BURST;
     assert(eagov_transition_state(&state, 16, 0) == 16);
     state.modes.mode = NEXUS_BALANCED;
-    /* No artificial dwell: a zero-latency mock reaches all intermediate OPPs. */
+    /* Bounded intermediate steps: even zero-latency drivers get at most two calls. */
     state.ramp_goal = EAGOV_NO_STATE;
     state.target_state = 16; state.applied_state = 0; state.queued = true;
     irq_pending = true;
     drain();
-    assert(driver_calls == 16 && last_applied == 1700 && state.applied_state == 16);
-    assert(applied_count == 16);
-    for (unsigned int i = 0; i < 16; i++) assert(applied_log[i] == (i + 2) * 100);
+    assert(driver_calls == 2 && last_applied == 1700 && state.applied_state == 16);
+    assert(applied_count == 2 && applied_log[0] == 200 && applied_log[1] == 1700);
     state.target_state = 0; state.queued = true; irq_pending = true;
     driver_calls = applied_count = 0;
     drain();
-    assert(driver_calls == 16 && last_applied == 100 && state.applied_state == 0);
-    for (unsigned int i = 0; i < 16; i++) assert(applied_log[i] == (16 - i) * 100);
+    assert(driver_calls == 2 && last_applied == 100 && state.applied_state == 0);
+    assert(applied_log[0] == 1600 && applied_log[1] == 100);
     /* 1 ms per mock call: deadline spans requeues, then finishes directly. */
     mock_driver_ns = 1000000ULL;
     state.target_state = 16; state.queued = true; irq_pending = true;
     driver_calls = applied_count = 0;
     drain();
-    assert(driver_calls == 3 && applied_log[0] == 200 &&
-           applied_log[1] == 300 && applied_log[2] == 1700);
+    assert(driver_calls == 2 && applied_log[0] == 200 &&
+           applied_log[1] == 1700);
     assert(state.ramp_goal == EAGOV_NO_STATE);
     /* Current above thermal cap or revoked OC: immediate down-clamp. */
     qos_max = 900;
@@ -632,25 +652,60 @@ int main(void) {
         policy.cur = freqs[0]; state.applied_state = 0; state.target_state = n-1;
         state.ramp_goal = EAGOV_NO_STATE; state.queued = true; irq_pending = true;
         drain();
-        assert(applied_count == n-1);
-        for (unsigned int i=0; i<n-1; i++) assert(applied_log[i] == freqs[i+1]);
+        assert(applied_count == 2);
+        assert(applied_log[0] == freqs[1] && applied_log[1] == freqs[n-1]);
         state.target_state = 0; state.queued = true; irq_pending = true;
         applied_count = driver_calls = 0;
         drain();
-        assert(applied_count == n-1);
-        for (unsigned int i=0; i<n-1; i++) assert(applied_log[i] == freqs[n-2-i]);
-        printf("PASS: %s %u OPPs, exact sequence in both directions\n", cl == 0 ? "BIG" : "LITTLE", n);
+        assert(applied_count == 2);
+        assert(applied_log[0] == freqs[n-2] && applied_log[1] == freqs[0]);
+        /* Every OPP remains a selectable final target. */
+        for (unsigned int i=0; i<n; i++) {
+            state.target_state=i; state.queued=true; irq_pending=true;
+            drain(); assert(policy.cur==freqs[i]);
+        }
+        printf("PASS: %s %u OPPs, bounded stages and all selectable\n", cl == 0 ? "BIG" : "LITTLE", n);
     }
     printf("PASS: %u exact-list transition pairs\n",pairs);
     puts("PASS: NX20 settled ECO pacing and unmodified urgent paths");
-    puts("PASS: NX12 saver OC gate, stale queued grant and adjacent OPP ramps, 2ms budget, urgent/thermal/QoS/OC bypass regressions");
+    /* Run actual sampling function, preserve WALT vs PELT and DL behavior. */
+    reset(); unsigned int raw;
+    mock_raw_util=40; mock_boosted_util=180;
+    assert(eagov_read_util(&state,1000,0,&raw)==180 && raw==40);
+    assert(eagov_read_util(&state,1000,SCHED_CPUFREQ_DL,&raw)==300 && raw==40);
+    mock_raw_util=180; mock_boosted_util=40;
+    assert(eagov_read_util(&state,1000,0,&raw)==40 && raw==180);
+    sysctl_sched_use_walt_cpu_util=0;
+    mock_rq.age_stamp=1000; mock_rq.rt_avg=102400;
+    mock_raw_util=40; mock_boosted_util=180;
+    assert(eagov_read_util(&state,1000,0,&raw)==209 && raw==69);
+    sysctl_sched_use_walt_cpu_util=1;
+    /* Positive synthetic boost or DL signal cannot grant OC. */
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    for (int i=0;i<20;i++) { request_split(200,40); drain(); assert(!state.oc_active); }
+    assert(state.oc_entries==0 && state.last_peak==200 &&
+           state.last_unboosted_peak==40 && state.last_oc_peak==40);
+    assert(policy.cur==200); /* native max still available for UI */
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    request_split(40,200); drain(); request_split(40,200); drain();
+    assert(!state.oc_active && state.last_oc_peak==40);
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    request_split(200,200); drain(); request_split(200,200); drain();
+    assert(state.oc_active && state.oc_entries==1 && state.last_oc_peak==200);
+    assert(policy.cur==300);
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true; mask=3;
+    eagov_cpus[1]=(struct eagov_cpu){.time=10000000,.util=40,.raw_util=200,.valid=true};
+    request_split(200,40); drain(); request_split(200,40); drain();
+    assert(!state.oc_active && state.last_oc_peak==40);
+    puts("PASS: NX23 measured-demand OC gate, independent native UI demand and bounded ramps");
+    puts("PASS: NX12 saver OC gate, stale queued grant and bounded OPP ramps, 2ms budget, urgent/thermal/QoS/OC bypass regressions");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
 }
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_transition_state", "eagov_work", "eagov_irq_work")
+names = ("eagov_read_util", "eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_transition_state", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
 code = PREAMBLE + defines + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
