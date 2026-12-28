@@ -38,10 +38,46 @@ static inline const u8 *get_ext(const u8 *ip, const u8 *end,
 	return ip;
 }
 
-/* Exact writes; no unvalidated distance, or over-copy beyond page end.
+/* A short literal often costs more in function-call overhead than copy.
+ * Fast fixed-width copies may write ahead of the produced prefix, but
+ * never outside the verified output page or compressed input. Subsequent
+ * instructions overwrite the unproduced suffix before it can be referenced.
+ */
+static inline void copy_literals(u8 *op, const u8 *ip, unsigned int n,
+				 u8 *out_end, const u8 *in_end)
+{
+	if (!n)
+		return;
+	if (n <= 8 && out_end - op >= 8 && in_end - ip >= 8)
+		m_copy(op, ip, 8);
+	else if (n <= 16 && out_end - op >= 16 && in_end - ip >= 16)
+		m_copy(op, ip, 16);
+	else if (n <= 32 && out_end - op >= 32 && in_end - ip >= 32)
+		m_copy(op, ip, 32);
+	else if (n <= 64 && out_end - op >= 64 && in_end - ip >= 64)
+		m_copy(op, ip, 64);
+	else
+		m_copy(op, ip, n);
+}
+
+static inline void fill_zero(u8 *op, unsigned int n, u8 *out_end)
+{
+	if (n <= 16 && out_end - op >= 16)
+		m_set(op, 0, 16);
+	else if (n <= 32 && out_end - op >= 32)
+		m_set(op, 0, 32);
+	else if (n <= 64 && out_end - op >= 64)
+		m_set(op, 0, 64);
+	else if (n <= 128 && out_end - op >= 128)
+		m_set(op, 0, 128);
+	else
+		m_set(op, 0, n);
+}
+
+/* Checked distances and bounded stores; no over-copy beyond page end.
  * Double an overlapping pattern with disjoint memcpy ranges.
  */
-static inline void copy_match(u8 *op, unsigned int offset, unsigned int run)
+static inline void copy_match(u8 *op, unsigned int offset, unsigned int run, u8 *out_end)
 {
 	unsigned int done, n;
 
@@ -50,7 +86,12 @@ static inline void copy_match(u8 *op, unsigned int offset, unsigned int run)
 		return;
 	}
 	if (offset >= run) {
-		m_copy(op, op - offset, run);
+		if (run <= 8 && offset >= 8 && out_end - op >= 8)
+			m_copy(op, op - offset, 8);
+		else if (run <= 16 && offset >= 16 && out_end - op >= 16)
+			m_copy(op, op - offset, 16);
+		else
+			m_copy(op, op - offset, run);
 		return;
 	}
 	m_copy(op, op - offset, offset);
@@ -95,7 +136,7 @@ int alice_lzokd_decode(const u8 *src, unsigned int len, u8 *dst,
 		if (!ip || literal > (size_t)(end - ip) ||
 		    literal > (size_t)(out_end - op))
 			return -EINVAL;
-		m_copy(op, ip, literal);
+		copy_literals(op, ip, literal, out_end, end);
 		op += literal;
 		ip += literal;
 		ip = get_ext(ip, end, &match);
@@ -111,11 +152,11 @@ int alice_lzokd_decode(const u8 *src, unsigned int len, u8 *dst,
 		if (match > (size_t)(out_end - op))
 			return -EINVAL;
 		if (offset == ALICE_LZOKD_ZERO) {
-			m_set(op, 0, match);
+			fill_zero(op, match, out_end);
 		} else {
 			if (offset > (size_t)(op - dst))
 				return -EINVAL;
-			copy_match(op, offset, match);
+			copy_match(op, offset, match, out_end);
 		}
 		op += match;
 		if (op == out_end) {

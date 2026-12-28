@@ -45,6 +45,27 @@ static inline u8 *put_ext(u8 *op, unsigned int v)
 	return op;
 }
 
+/* Short literal spans are exact-width copies. No generic memcpy and
+ * no writes outside the encoded span, including 0-length literals.
+ */
+static inline void emit_literals(u8 *op, const u8 *p, unsigned int n)
+{
+	if (n >= 8 && n <= 16) {
+		m_copy(op, p, 8);
+		m_copy(op + n - 8, p + n - 8, 8);
+	} else if (n >= 4 && n < 8) {
+		m_copy(op, p, 4);
+		m_copy(op + n - 4, p + n - 4, 4);
+	} else if (n < 4) {
+		if (n & 2)
+			m_copy(op, p, 2);
+		if (n & 1)
+			op[n - 1] = p[n - 1];
+	} else {
+		m_copy(op, p, n);
+	}
+}
+
 /* LZ4KD 24-bit tag: 12 offset bits, six match bits, six literal bits.
  * 0 is terminal (match code must be 0), 4095 is explicit zero run.
  * Literal extension precedes literals; match extension follows literals.
@@ -65,7 +86,7 @@ static inline u8 *emit(u8 *op, const u8 *end, const u8 *start,
 	op[1] = tag >> 8;
 	op[2] = tag >> 16;
 	op = put_ext(op + 3, literals);
-	m_copy(op, start, literals);
+	emit_literals(op, start, literals);
 	return put_ext(op + literals, m);
 }
 

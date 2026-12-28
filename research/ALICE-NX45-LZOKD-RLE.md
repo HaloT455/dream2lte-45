@@ -30,3 +30,34 @@ instruction types; 20,000 randomized malformed streams and 4,093 zero-run
 length / truncation cases under ASan and UBSan. Host synthetic payload sizes
 are not hardware measurements. CPU cycles, ZRAM allocator consumption,
 energy, heat, and latency on Exynos8895 still require device A/B testing.
+
+## NX45.1 fast-path refinement (v2 stream preserved)
+
+On the user-tested NX45 v2 compact baseline, change only the codec copy/fill
+hot paths and tests/docs. Encoder short literals use exact constant-sized
+stores (no additional compressor). Decoder short literal and zero operations
+use bounded fixed-width copies or fills; dictionary fast paths require a
+verified offset at least as large as the fixed-width copy. A fast store can
+extend beyond the current instruction's logical end, but never outside the
+validated page, and a subsequent instruction overwrites that suffix before
+it is eligible for a backreference. Near the end of a page or input buffer
+the original exact copy/fill remains. No NEON/SIMD requirement, no timer,
+workqueue, scratch-memory increase, new format, or disk I/O.
+
+Local x86 -O2, 7 equally weighted synthetic classes (random, long/short zeros,
+repeated bytes, mixed repeats, long runs, low-entropy random), 512 pages per
+class, 60 repeated alternating trials: two decoder runs averaged v2
+1.699 / 1.515 us vs fast 1.257 / 1.072 us (26 / 29% lower). Separate encoder
+runs: v2 3.695 / 4.164 us vs fast 3.538 / 4.009 us (4% lower). Timing varies
+with host load; some input classes regress; not device power or latency data.
+ASan/UBSan: 183,782 old/new decoder differential cases, 24,000 bit-identical
+encodes against v2, plus original 24,000 round trips/20,000 malformed/4,093
+boundary tests. Valid output byte-for-byte equal and errors match in test set.
+
+The device report on v2 had 2,070,769,664 original bytes / 638,529,541
+compressed bytes / 674,693,120 allocator bytes, no read/write/invalid I/O
+errors; active PSI some avg10=0.18 and full avg10=0.00. USB notify/OTG were
+pending on this snapshot, so neither suspend nor battery root cause is
+established. Only codec hot path changes are justified by these observations
+and host tests. Retest unplugged, control workload, measure swap/PSI deltas,
+charge counter and suspend before/after; no assurance that battery improves.
