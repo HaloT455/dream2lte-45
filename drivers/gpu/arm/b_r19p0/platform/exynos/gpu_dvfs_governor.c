@@ -292,6 +292,13 @@ MODULE_PARM_DESC(nexus_adaptive_gpu, "Bounded learned GPU downclock hysteresis")
 static atomic_t nexus_gpu_holds = ATOMIC_INIT(0);
 static atomic_t nexus_gpu_samples = ATOMIC_INIT(0);
 static atomic_t nexus_gpu_rebounds = ATOMIC_INIT(0);
+/* One reason counter per rejected observation; no timer or clock change. */
+static atomic_t nexus_gpu_block_mode = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_block_power = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_block_lock = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_block_clock = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_no_display = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_bad_util = ATOMIC_INIT(0);
 static unsigned int nexus_gpu_prior;
 static bool nexus_gpu_auto_memory = true;
 module_param_named(nexus_gpu_auto_memory, nexus_gpu_auto_memory, bool, 0600);
@@ -319,11 +326,20 @@ module_param_cb(nexus_gpu_prior, &nexus_gpu_prior_ops, &nexus_gpu_prior, 0600);
 static int nexus_gpu_stats_get(char *buffer, const struct kernel_param *kp)
 {
 	(void)kp;
-	return scnprintf(buffer, PAGE_SIZE, "samples=%u holds=%u rebounds=%u prior=%u\n",
+	return scnprintf(buffer, PAGE_SIZE,
+			 "samples=%u holds=%u rebounds=%u prior=%u "
+			 "blocked_mode=%u blocked_power=%u blocked_lock=%u "
+			 "blocked_clock=%u no_display=%u bad_util=%u\n",
 			 (unsigned int)atomic_read(&nexus_gpu_samples),
 			 (unsigned int)atomic_read(&nexus_gpu_holds),
 			 (unsigned int)atomic_read(&nexus_gpu_rebounds),
-			 READ_ONCE(nexus_gpu_prior));
+			 READ_ONCE(nexus_gpu_prior),
+			 (unsigned int)atomic_read(&nexus_gpu_block_mode),
+			 (unsigned int)atomic_read(&nexus_gpu_block_power),
+			 (unsigned int)atomic_read(&nexus_gpu_block_lock),
+			 (unsigned int)atomic_read(&nexus_gpu_block_clock),
+			 (unsigned int)atomic_read(&nexus_gpu_no_display),
+			 (unsigned int)atomic_read(&nexus_gpu_bad_util));
 }
 static const struct kernel_param_ops nexus_gpu_stats_ops = {
 	.get = nexus_gpu_stats_get,
@@ -337,22 +353,36 @@ static void nexus_gpu_coordinate(struct exynos_context *p, int old,
 	u64 now;
 	int action;
 
-	if (!READ_ONCE(nexus_adaptive_gpu) ||
-	    (p->governor_type != G3D_DVFS_GOVERNOR_DEFAULT &&
-	     p->governor_type != G3D_DVFS_GOVERNOR_INTERACTIVE &&
-	     p->governor_type != G3D_DVFS_GOVERNOR_DYNAMIC) ||
-	    !p->dvfs_status || !p->power_status || p->dvs_is_enabled ||
-	    p->min_lock > 0 || p->max_lock > 0 ||
-	    p->cur_clock > p->gpu_max_clock_limit ||
+	if (!READ_ONCE(nexus_adaptive_gpu))
+		goto reset;
+	if (p->governor_type != G3D_DVFS_GOVERNOR_DEFAULT &&
+	    p->governor_type != G3D_DVFS_GOVERNOR_INTERACTIVE &&
+	    p->governor_type != G3D_DVFS_GOVERNOR_DYNAMIC) {
+		atomic_inc(&nexus_gpu_block_mode);
+		goto reset;
+	}
+	if (!p->dvfs_status || !p->power_status || p->dvs_is_enabled) {
+		atomic_inc(&nexus_gpu_block_power);
+		goto reset;
+	}
+	if (p->min_lock > 0 || p->max_lock > 0) {
+		atomic_inc(&nexus_gpu_block_lock);
+		goto reset;
+	}
+	if (p->cur_clock > p->gpu_max_clock_limit ||
 	    p->cur_clock > p->gpu_max_clock ||
 	    old < 0 || old >= p->table_size ||
 	    p->cur_clock != p->table[old].clock) {
-		p->nexus_learner = (struct nexus_gpu_learner){ 0 };
-		return;
+		atomic_inc(&nexus_gpu_block_clock);
+		goto reset;
 	}
 	now = ktime_get_ns();
 	alice_nexus_display_read(now, &display);
-	if (display.hz && utilization >= 0 && utilization <= 100)
+	if (!display.hz)
+		atomic_inc(&nexus_gpu_no_display);
+	else if (utilization < 0 || utilization > 100)
+		atomic_inc(&nexus_gpu_bad_util);
+	else
 		atomic_inc(&nexus_gpu_samples);
 	action = nexus_gpu_learn(&p->nexus_learner, now, p->cur_clock,
 			utilization, p->table[old].min_threshold,
@@ -380,6 +410,10 @@ static void nexus_gpu_coordinate(struct exynos_context *p, int old,
 		p->down_requirement = 1;
 		atomic_inc(&nexus_gpu_holds);
 	}
+	return;
+
+reset:
+	p->nexus_learner = (struct nexus_gpu_learner){ 0 };
 }
 
 void ipa_mali_dvfs_requested(unsigned int freq);

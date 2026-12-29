@@ -115,7 +115,8 @@ static inline unsigned int nexus_mode_margin(enum nexus_mode mode,
 static inline u64 nexus_mode_scan_ns(enum nexus_mode mode)
 {
 	switch (mode) {
-	case NEXUS_ECO: return 2000000ULL;
+	case NEXUS_ECO: return 4000000ULL;
+	case NEXUS_BALANCED: return 3000000ULL;
 	case NEXUS_ENERGY_AWARE: return 2000000ULL;
 	default: return 2000000ULL;
 	}

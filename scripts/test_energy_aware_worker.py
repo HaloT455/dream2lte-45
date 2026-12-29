@@ -418,13 +418,15 @@ int main(void) {
     assert(state.modes.scans[NEXUS_ECO] == 1);
     assert(!eagov_should_scan(&state, now + 1000000ULL, 20, 20, 0));
     assert(!eagov_should_scan(&state, now + 2000000ULL, 20, 20, 0));
+    assert(state.eco_skips == 0);
+    assert(!eagov_should_scan(&state, now + 4000000ULL, 20, 20, 0));
     assert(state.eco_skips == 1);
     assert(eagov_should_scan(&state, now + 8000000ULL, 20, 20, 0));
     qos_min = 200;
     assert(eagov_should_scan(&state, now + 1000000ULL, 20, 20, 0));
     qos_min = 0;
     state.queued = true;
-    assert(eagov_should_scan(&state, now + 2000000ULL, 20, 20, 0));
+    assert(eagov_should_scan(&state, now + 4000000ULL, 20, 20, 0));
     state.queued = false;
     assert(eagov_should_scan(&state, now, 160, 160, 0)); /* immediate rise */
     assert(eagov_should_scan(&state, now, 20, 20, SCHED_CPUFREQ_DL));
@@ -462,7 +464,8 @@ int main(void) {
     assert(nexus_mode_margin(NEXUS_PERFORMANCE_BURST,true)==35);
     assert(nexus_mode_margin(NEXUS_PERFORMANCE_BURST,false)==12);
     assert(nexus_mode_scan_ns(NEXUS_PERFORMANCE_BURST)==2000000ULL);
-    assert(nexus_mode_scan_ns(NEXUS_ECO)==2000000ULL);
+    assert(nexus_mode_scan_ns(NEXUS_ECO)==4000000ULL);
+    assert(nexus_mode_scan_ns(NEXUS_BALANCED)==3000000ULL);
     assert(nexus_mode_scan_ns(NEXUS_ENERGY_AWARE)==2000000ULL);
     nexus_mode_restart(&m);
     assert(m.mode==NEXUS_BALANCED && !m.low_tracking);

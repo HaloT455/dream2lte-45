@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0 */
 /*
  * NEXUS adaptive OC permission budget. Charge a whole granted interval
- * up front, refill only while inactive at <= 1/4 wall time. This models
+ * up front, refill only while inactive at <= 1/8 wall time. This models
  * residency, NOT measured power or temperature. Caller serializes state.
  */
 #ifndef ALICE_NEXUS_BUDGET_H
@@ -11,7 +11,7 @@
 #define NEXUS_MAX_NS (48 * NEXUS_MS)
 #define NEXUS_MIN_NS (12 * NEXUS_MS)
 #define NEXUS_DEMAND_NS (2 * NEXUS_MS)
-#define NEXUS_REFILL_DIV 4U
+#define NEXUS_REFILL_DIV 8U
 #define NEXUS_REFILL_NS (NEXUS_REFILL_DIV * NEXUS_MAX_NS)
 
 struct nexus_budget {

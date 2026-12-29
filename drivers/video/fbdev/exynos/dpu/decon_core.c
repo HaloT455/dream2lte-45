@@ -2199,7 +2199,13 @@ static void decon_update_regs(struct decon_device *decon,
 				decon_reg_set_trigger(decon->id, &psr, DECON_TRIG_DISABLE);
 			/* Observe the successful primary panel update; never
 			 * request a mode, refresh rate or display wakeup. */
-			if (!decon->id && !chk_err && !decon->timeout_irq &&
+			/* decon_wait_for_vstatus() returns 1 on the normal
+			 * frame-start path; zero can be a recovered timeout.
+			 * A signal interruption also reaches return 1, so
+			 * require the actual hardware frame counter. */
+			if (!decon->id && chk_err == 1 && !decon->timeout_irq &&
+			    READ_ONCE(decon->frame_cnt) >=
+				READ_ONCE(decon->frame_cnt_target) &&
 			    !video_emul && decon->lcd_info)
 				alice_nexus_display_note(decon->lcd_info->xres,
 					decon->lcd_info->yres, decon->lcd_info->fps);
