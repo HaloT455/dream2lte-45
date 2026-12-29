@@ -1,3 +1,5 @@
+#include "alice_nexus_memory_rc.h"
+
 static const char KERNEL_SU_RC[] =
 	"\n"
 
@@ -18,6 +20,7 @@ static const char KERNEL_SU_RC[] =
 	"on property:sys.boot_completed=1\n"
 	"    exec u:r:" KERNEL_SU_DOMAIN ":s0 root -- " KSUD_PATH " boot-completed\n"
 	"\n"
+	ALICE_NEXUS_MEMORY_RC
 
 	"\n";
 

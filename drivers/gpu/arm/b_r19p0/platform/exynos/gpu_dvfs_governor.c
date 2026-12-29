@@ -293,6 +293,10 @@ static atomic_t nexus_gpu_holds = ATOMIC_INIT(0);
 static atomic_t nexus_gpu_samples = ATOMIC_INIT(0);
 static atomic_t nexus_gpu_rebounds = ATOMIC_INIT(0);
 static unsigned int nexus_gpu_prior;
+static bool nexus_gpu_auto_memory = true;
+module_param_named(nexus_gpu_auto_memory, nexus_gpu_auto_memory, bool, 0600);
+MODULE_PARM_DESC(nexus_gpu_auto_memory, "Learn and save a bounded GPU profile automatically");
+
 
 static int nexus_gpu_prior_set(const char *value, const struct kernel_param *kp)
 {
@@ -357,6 +361,18 @@ static void nexus_gpu_coordinate(struct exynos_context *p, int old,
 			&display);
 	if (action & NEXUS_GPU_REBOUND)
 		atomic_inc(&nexus_gpu_rebounds);
+	if (READ_ONCE(nexus_gpu_auto_memory) && display.hz &&
+	    utilization >= 0 && utilization <= 100) {
+		unsigned int old_prior = READ_ONCE(nexus_gpu_prior);
+		unsigned int prior = nexus_profile_observe(&p->nexus_profile,
+						 now, action, old_prior);
+
+		if (prior != old_prior)
+			WRITE_ONCE(nexus_gpu_prior, prior);
+	} else if (!READ_ONCE(nexus_gpu_auto_memory)) {
+		p->nexus_profile = (struct nexus_gpu_profile){ 0 };
+	}
+
 	if (action & NEXUS_GPU_HOLD) {
 		p->step = old;
 		/* Next eligible decrease must be allowed; native lock clamp
@@ -426,6 +442,7 @@ int gpu_dvfs_governor_setting(struct exynos_context *platform, int governor_type
 	platform->down_requirement = 1;
 	platform->governor_type = governor_type;
 	platform->nexus_learner = (struct nexus_gpu_learner){ 0 };
+	platform->nexus_profile = (struct nexus_gpu_profile){ 0 };
 
 	gpu_dvfs_init_time_in_state();
 #else /* CONFIG_MALI_DVFS */

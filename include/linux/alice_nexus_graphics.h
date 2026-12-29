@@ -25,6 +25,52 @@ struct nexus_gpu_learner {
 #define NEXUS_GPU_HOLD 1
 #define NEXUS_GPU_REBOUND 2
 
+/* Long-term profile learning runs on GPU samples, never a timer.
+ * Start conservatively; adapt only after many actual samples, and more
+ * slowly after the first evaluation. Low rebound rates favor battery.
+ */
+#define NEXUS_PROFILE_FIRST_NS 1800000000000ULL
+#define NEXUS_PROFILE_NEXT_NS 21600000000000ULL
+#define NEXUS_PROFILE_MIN_SAMPLES 128U
+#define NEXUS_PROFILE_MAX_SAMPLES 1000000U
+
+struct nexus_gpu_profile {
+	unsigned long long epoch_ns;
+	unsigned int samples;
+	unsigned int rebounds;
+	unsigned int evaluated;
+};
+
+static inline unsigned int nexus_profile_observe(struct nexus_gpu_profile *p,
+		unsigned long long now, int action, unsigned int prior)
+{
+	unsigned long long interval;
+
+	if (prior > 2)
+		prior = 2;
+	if (!p->epoch_ns || now < p->epoch_ns) {
+		*p = (struct nexus_gpu_profile){ .epoch_ns = now };
+	}
+	if (p->samples < NEXUS_PROFILE_MAX_SAMPLES) {
+		p->samples++;
+		if (action & NEXUS_GPU_REBOUND)
+			p->rebounds++;
+	}
+	interval = p->evaluated ? NEXUS_PROFILE_NEXT_NS :
+				NEXUS_PROFILE_FIRST_NS;
+	if (now - p->epoch_ns < interval ||
+	    p->samples < NEXUS_PROFILE_MIN_SAMPLES)
+		return prior;
+	if (p->rebounds >= 4 && p->rebounds * 100 >= p->samples * 3) {
+		if (prior < 2)
+			prior++;
+	} else if (p->rebounds * 100 < p->samples && prior) {
+		prior--;
+	}
+	*p = (struct nexus_gpu_profile){ .epoch_ns = now, .evaluated = 1 };
+	return prior;
+}
+
 static inline int nexus_gpu_learn(struct nexus_gpu_learner *s,
 		unsigned long long now, int clock, int utilization,
 		int min_load, int max_load, int down_candidate,

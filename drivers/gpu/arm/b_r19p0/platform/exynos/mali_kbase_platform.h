@@ -202,6 +202,7 @@ struct exynos_context {
 	int down_requirement;
 	int governor_type;
 	struct nexus_gpu_learner nexus_learner;
+	struct nexus_gpu_profile nexus_profile;
 	bool wakeup_lock;
 	int dvfs_pending;
 

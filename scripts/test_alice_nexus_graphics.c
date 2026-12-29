@@ -15,10 +15,44 @@ static void train(struct nexus_gpu_learner *s, const struct nexus_display_sample
 	assert(nexus_gpu_learn(s, 20*MS, 300, 90, 35, 80, 0, 80, 0, mode) == NEXUS_GPU_REBOUND);
 	assert(s->rebound_score == 2);
 }
+static void test_profile(void)
+{
+	struct nexus_gpu_profile p = { 0 };
+	unsigned int i, prior = 0;
+	unsigned long long now = 1;
+
+	for (i = 0; i < 128; i++)
+		prior = nexus_profile_observe(&p, now++, NEXUS_GPU_REBOUND, prior);
+	assert(prior == 0);
+	prior = nexus_profile_observe(&p, now + NEXUS_PROFILE_FIRST_NS,
+				      NEXUS_GPU_REBOUND, prior);
+	assert(prior == 1 && p.evaluated);
+	now = p.epoch_ns + 1;
+	for (i = 0; i < 128; i++)
+		prior = nexus_profile_observe(&p, now++, NEXUS_GPU_REBOUND, prior);
+	assert(prior == 1);
+	prior = nexus_profile_observe(&p, now + NEXUS_PROFILE_NEXT_NS,
+				      NEXUS_GPU_REBOUND, prior);
+	assert(prior == 2);
+	now = p.epoch_ns + 1;
+	for (i = 0; i < 128; i++)
+		prior = nexus_profile_observe(&p, now++, 0, prior);
+	prior = nexus_profile_observe(&p, now + NEXUS_PROFILE_NEXT_NS, 0, prior);
+	assert(prior == 1);
+	/* No large historical score can bypass a new real rebound or cap. */
+	assert(nexus_profile_observe(&p, 1, 0, 999) == 2);
+	assert(!p.evaluated && p.samples == 1);
+	p.samples = NEXUS_PROFILE_MAX_SAMPLES;
+	p.rebounds = NEXUS_PROFILE_MAX_SAMPLES;
+	assert(nexus_profile_observe(&p, 2, NEXUS_GPU_REBOUND, 2) == 2);
+	assert(p.samples == NEXUS_PROFILE_MAX_SAMPLES);
+	puts("PASS: NX49 kernel profile learns slowly, decays on low rebound rate, bounded 0..2");
+}
 int main(void)
 {
 	struct nexus_gpu_learner s;
 	unsigned int i;
+	test_profile();
 	train(&s, &panel);
 	assert(nexus_gpu_learn(&s, 30*MS, 400, 32, 35, 80, 1, 80, 0, &panel));
 	assert(!nexus_gpu_learn(&s, 40*MS, 400, 32, 35, 80, 1, 80, 0, &panel));
