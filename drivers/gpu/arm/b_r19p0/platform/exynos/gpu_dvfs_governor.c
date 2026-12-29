@@ -16,6 +16,9 @@
  */
 
 #include <mali_kbase.h>
+#include <linux/moduleparam.h>
+#include <linux/timekeeping.h>
+#include <linux/atomic.h>
 
 #include "mali_kbase_platform.h"
 #include "gpu_dvfs_handler.h"
@@ -280,16 +283,102 @@ static int gpu_dvfs_decide_next_governor(struct exynos_context *platform)
 	return 0;
 }
 
+/* Mini ALICE: opt-out without changing the vendor governor enum.
+ * Static/booster, explicit min/max locks, DVS, and CL boost stay native.
+ */
+static bool nexus_adaptive_gpu = true;
+module_param_named(nexus_adaptive_gpu, nexus_adaptive_gpu, bool, 0644);
+MODULE_PARM_DESC(nexus_adaptive_gpu, "Bounded learned GPU downclock hysteresis");
+static atomic_t nexus_gpu_holds = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_samples = ATOMIC_INIT(0);
+static atomic_t nexus_gpu_rebounds = ATOMIC_INIT(0);
+static unsigned int nexus_gpu_prior;
+
+static int nexus_gpu_prior_set(const char *value, const struct kernel_param *kp)
+{
+	unsigned int prior;
+	int ret = kstrtouint(value, 0, &prior);
+
+	(void)kp;
+
+	if (ret || prior > 2)
+		return -EINVAL;
+	WRITE_ONCE(nexus_gpu_prior, prior);
+	return 0;
+}
+static const struct kernel_param_ops nexus_gpu_prior_ops = {
+	.set = nexus_gpu_prior_set,
+	.get = param_get_uint,
+};
+module_param_cb(nexus_gpu_prior, &nexus_gpu_prior_ops, &nexus_gpu_prior, 0600);
+
+static int nexus_gpu_stats_get(char *buffer, const struct kernel_param *kp)
+{
+	(void)kp;
+	return scnprintf(buffer, PAGE_SIZE, "samples=%u holds=%u rebounds=%u prior=%u\n",
+			 (unsigned int)atomic_read(&nexus_gpu_samples),
+			 (unsigned int)atomic_read(&nexus_gpu_holds),
+			 (unsigned int)atomic_read(&nexus_gpu_rebounds),
+			 READ_ONCE(nexus_gpu_prior));
+}
+static const struct kernel_param_ops nexus_gpu_stats_ops = {
+	.get = nexus_gpu_stats_get,
+};
+module_param_cb(nexus_gpu_stats, &nexus_gpu_stats_ops, NULL, 0444);
+
+static void nexus_gpu_coordinate(struct exynos_context *p, int old,
+				 int utilization)
+{
+	struct nexus_display_sample display;
+	u64 now;
+	int action;
+
+	if (!READ_ONCE(nexus_adaptive_gpu) ||
+	    (p->governor_type != G3D_DVFS_GOVERNOR_DEFAULT &&
+	     p->governor_type != G3D_DVFS_GOVERNOR_INTERACTIVE &&
+	     p->governor_type != G3D_DVFS_GOVERNOR_DYNAMIC) ||
+	    !p->dvfs_status || !p->power_status || p->dvs_is_enabled ||
+	    p->min_lock > 0 || p->max_lock > 0 ||
+	    p->cur_clock > p->gpu_max_clock_limit ||
+	    p->cur_clock > p->gpu_max_clock ||
+	    old < 0 || old >= p->table_size ||
+	    p->cur_clock != p->table[old].clock) {
+		p->nexus_learner = (struct nexus_gpu_learner){ 0 };
+		return;
+	}
+	now = ktime_get_ns();
+	alice_nexus_display_read(now, &display);
+	if (display.hz && utilization >= 0 && utilization <= 100)
+		atomic_inc(&nexus_gpu_samples);
+	action = nexus_gpu_learn(&p->nexus_learner, now, p->cur_clock,
+			utilization, p->table[old].min_threshold,
+			p->table[old].max_threshold, p->step > old,
+			alice_nexus_cpu_pressure(now), READ_ONCE(nexus_gpu_prior),
+			&display);
+	if (action & NEXUS_GPU_REBOUND)
+		atomic_inc(&nexus_gpu_rebounds);
+	if (action & NEXUS_GPU_HOLD) {
+		p->step = old;
+		/* Next eligible decrease must be allowed; native lock clamp
+		 * and thermal/voltage selection still execute afterwards. */
+		p->down_requirement = 1;
+		atomic_inc(&nexus_gpu_holds);
+	}
+}
+
 void ipa_mali_dvfs_requested(unsigned int freq);
 int gpu_dvfs_decide_next_freq(struct kbase_device *kbdev, int utilization)
 {
 	unsigned long flags;
+	int old;
 	struct exynos_context *platform = (struct exynos_context *) kbdev->platform_context;
 	DVFS_ASSERT(platform);
 
 	spin_lock_irqsave(&platform->gpu_dvfs_spinlock, flags);
 	gpu_dvfs_decide_next_governor(platform);
+	old = platform->step;
 	gpu_dvfs_get_next_level(platform, utilization);
+	nexus_gpu_coordinate(platform, old, utilization);
 	spin_unlock_irqrestore(&platform->gpu_dvfs_spinlock, flags);
 
 #ifdef CONFIG_MALI_SEC_CL_BOOST
@@ -336,6 +425,7 @@ int gpu_dvfs_governor_setting(struct exynos_context *platform, int governor_type
 
 	platform->down_requirement = 1;
 	platform->governor_type = governor_type;
+	platform->nexus_learner = (struct nexus_gpu_learner){ 0 };
 
 	gpu_dvfs_init_time_in_state();
 #else /* CONFIG_MALI_DVFS */

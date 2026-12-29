@@ -31,6 +31,7 @@
 #include <linux/debugfs.h>
 #include <linux/pinctrl/consumer.h>
 #include <linux/reboot.h>
+#include <linux/alice_nexus_graphics.h>
 #include <video/mipi_display.h>
 #include <media/v4l2-subdev.h>
 #include <soc/samsung/cal-if.h>
@@ -2196,6 +2197,12 @@ static void decon_update_regs(struct decon_device *decon,
 #endif
 			if (video_emul == 0)
 				decon_reg_set_trigger(decon->id, &psr, DECON_TRIG_DISABLE);
+			/* Observe the successful primary panel update; never
+			 * request a mode, refresh rate or display wakeup. */
+			if (!decon->id && !chk_err && !decon->timeout_irq &&
+			    !video_emul && decon->lcd_info)
+				alice_nexus_display_note(decon->lcd_info->xres,
+					decon->lcd_info->yres, decon->lcd_info->fps);
 		}
 		else {
 			decon_reg_set_trigger(decon->id, &psr, DECON_TRIG_DISABLE);

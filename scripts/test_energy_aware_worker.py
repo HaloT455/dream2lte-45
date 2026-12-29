@@ -114,6 +114,8 @@ static bool irq_pending, work_pending, fail_driver, clamp_driver, stop_in_driver
 static unsigned int irq_calls, driver_calls, last_applied, inject_count;
 static u64 now;
 static u64 ktime_get_ns(void) { return now; }
+static void nexus_publish_cpu(unsigned int cpu, u64 now, unsigned int raw, unsigned int native)
+{ (void)cpu; (void)now; (void)raw; (void)native; }
 static u64 sched_clock_cpu(unsigned int cpu) { return now; }
 static void request(unsigned int util);
 #define raw_spin_lock_irqsave(lock, flags) do { (flags) = 0; assert(!*(lock)); *(lock) = 1; } while (0)

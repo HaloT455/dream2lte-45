@@ -26,6 +26,8 @@
 #include <linux/timekeeping.h>
 #include <linux/alice_nexus_modes.h>
 #include <linux/alice_nexus_zram.h>
+#include <linux/alice_nexus_graphics.h>
+#include <linux/atomic.h>
 #include <linux/export.h>
 
 #include "sched.h"
@@ -48,6 +50,72 @@ static const struct nexus_fusion_profile nexus_exynos8895 = {
 	.prediction_ns = 8000000ULL,
 	.eco_scan_ns = 8000000ULL,
 };
+
+/* One atomic sample per policy leader. No GPU lock or polling in CPU path. */
+static DEFINE_PER_CPU(atomic64_t, nexus_cpu_samples);
+static atomic64_t nexus_display_sample = ATOMIC64_INIT(0);
+
+static void nexus_publish_cpu(unsigned int cpu, u64 now,
+			      unsigned int raw, unsigned int native)
+{
+	unsigned int pressure;
+
+	if (!native)
+		return;
+	pressure = (unsigned int)div64_u64((u64)min(raw, native) * 100, native);
+	atomic64_set(&per_cpu(nexus_cpu_samples, cpu),
+		     ((now >> NEXUS_GRAPHICS_TICK_SHIFT) << 8) | (pressure + 1));
+}
+
+int alice_nexus_cpu_pressure(u64 now)
+{
+	unsigned int cpu;
+	int peak = -1;
+	u64 tick = now >> NEXUS_GRAPHICS_TICK_SHIFT;
+
+	for_each_online_cpu(cpu) {
+		u64 sample = atomic64_read(&per_cpu(nexus_cpu_samples, cpu));
+		u64 stamp = sample >> 8;
+
+		if ((sample & 0xff) && tick >= stamp &&
+		    tick - stamp <= NEXUS_CPU_FRESH_TICKS)
+			peak = max(peak, (int)(sample & 0xff) - 1);
+	}
+	return peak;
+}
+EXPORT_SYMBOL_GPL(alice_nexus_cpu_pressure);
+
+/* DECON primary DSI mode on an already successful display update.
+ * Not app FPS. One atomic store, no wakeups or display configuration writes.
+ */
+void alice_nexus_display_note(unsigned int width, unsigned int height,
+			      unsigned int hz)
+{
+	u64 tick = ktime_get_ns() >> NEXUS_GRAPHICS_TICK_SHIFT;
+
+	if (!width || width > 4095 || !height || height > 4095 ||
+	    hz < 24 || hz > 240)
+		return;
+	atomic64_set(&nexus_display_sample,
+		     (tick << 32) | ((u64)width << 20) |
+		     ((u64)height << 8) | hz);
+}
+EXPORT_SYMBOL_GPL(alice_nexus_display_note);
+
+void alice_nexus_display_read(u64 now, struct nexus_display_sample *out)
+{
+	u64 sample = atomic64_read(&nexus_display_sample);
+	u32 age = (u32)(now >> NEXUS_GRAPHICS_TICK_SHIFT) -
+		  (u32)(sample >> 32);
+
+	*out = (struct nexus_display_sample){ 0 };
+	if (!(sample & 0xff) || age > NEXUS_DISPLAY_FRESH_TICKS)
+		return;
+	out->width = (sample >> 20) & 0xfff;
+	out->height = (sample >> 8) & 0xfff;
+	out->hz = sample & 0xff;
+}
+EXPORT_SYMBOL_GPL(alice_nexus_display_read);
 
 /* 8895 latency experiment: at most one 4 ms hint per CPU in 24 ms.
  * Require >=4 actual pages and >=64 us cumulative measured decode time
@@ -717,6 +785,8 @@ static void eagov_request(struct eagov_policy *ea, u64 time, bool recheck)
 		input->clkoff_ratio = ego_compute_cpu_idle_ratio(cpu);
 		work.peak = max(work.peak, input->util);
 	}
+	if (!recheck)
+		nexus_publish_cpu(ea->policy->cpu, now, raw_peak, native);
 	/*
 	 * Direct Samsung A53 EGO get_next_freq() floor: its original
 	 * ego_map_util_freq() originally uses a 25% PELT margin before the
@@ -1375,6 +1445,7 @@ static int eagov_stop(struct cpufreq_policy *policy)
 	synchronize_sched();
 	raw_spin_lock_irqsave(&ea->lock, flags);
 	ea->enabled = false;
+	atomic64_set(&per_cpu(nexus_cpu_samples, policy->cpu), 0);
 	raw_spin_unlock_irqrestore(&ea->lock, flags);
 	hrtimer_cancel(&ea->oc_timer);
 	irq_work_sync(&ea->irq_work);

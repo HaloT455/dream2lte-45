@@ -1,0 +1,6 @@
+id=alice_nexus_memory
+name=ALICE Nexus Mini ALICE Memory
+version=1.0
+versionCode=1
+author=ALICE
+description=Optional bounded GPU learning profile; no swap, no voltage or frequency writes; NX48 or newer

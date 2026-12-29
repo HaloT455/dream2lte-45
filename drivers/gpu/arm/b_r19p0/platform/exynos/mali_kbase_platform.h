@@ -19,6 +19,7 @@
 #define _GPU_PLATFORM_H_
 
 #include <soc/samsung/exynos-pd.h>
+#include <linux/alice_nexus_graphics.h>
 
 #ifdef CONFIG_MALI_EXYNOS_TRACE
 #define GPU_LOG(level, code, gpu_addr, info_val, msg, args...) \
@@ -200,6 +201,7 @@ struct exynos_context {
 	int user_min_lock[NUMBER_LOCK];
 	int down_requirement;
 	int governor_type;
+	struct nexus_gpu_learner nexus_learner;
 	bool wakeup_lock;
 	int dvfs_pending;
 
