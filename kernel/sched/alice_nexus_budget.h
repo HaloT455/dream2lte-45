@@ -48,8 +48,9 @@ static inline bool nexus_budget_expire(struct nexus_budget *b, u64 now)
 	return false;
 }
 
-static inline bool nexus_budget_step(struct nexus_budget *b, u64 now,
-		bool eligible, bool fresh, unsigned int peak, unsigned int capacity)
+static inline bool nexus_budget_step_policy(struct nexus_budget *b, u64 now,
+		bool eligible, bool fresh, unsigned int peak, unsigned int capacity,
+		bool conserve)
 {
 	u64 elapsed, refill, grant, pressure;
 
@@ -64,7 +65,12 @@ static inline bool nexus_budget_step(struct nexus_budget *b, u64 now,
 	elapsed = now - b->accounted;
 	if (!b->active) {
 		/* Round down each interval; never over-credit. */
-		refill = (elapsed > NEXUS_REFILL_NS ? NEXUS_REFILL_NS : elapsed) / NEXUS_REFILL_DIV;
+		if (conserve)
+			refill = (elapsed > 2 * NEXUS_REFILL_NS ?
+				2 * NEXUS_REFILL_NS : elapsed) / (2 * NEXUS_REFILL_DIV);
+		else
+			refill = (elapsed > NEXUS_REFILL_NS ? NEXUS_REFILL_NS :
+				elapsed) / NEXUS_REFILL_DIV;
 		b->credit += refill;
 		if (b->credit > NEXUS_MAX_NS)
 			b->credit = NEXUS_MAX_NS;
@@ -107,5 +113,11 @@ static inline bool nexus_budget_step(struct nexus_budget *b, u64 now,
 	b->active = true;
 	b->demanding = false;
 	return true;
+}
+/* Original policy for callers without a validated power observation. */
+static inline bool nexus_budget_step(struct nexus_budget *b, u64 now,
+		bool eligible, bool fresh, unsigned int peak, unsigned int capacity)
+{
+	return nexus_budget_step_policy(b, now, eligible, fresh, peak, capacity, false);
 }
 #endif

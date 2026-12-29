@@ -27,6 +27,7 @@
 #include <linux/alice_nexus_modes.h>
 #include <linux/alice_nexus_zram.h>
 #include <linux/alice_nexus_graphics.h>
+#include <linux/alice_nexus_power.h>
 #include <linux/atomic.h>
 #include <linux/export.h>
 
@@ -38,6 +39,7 @@
 #include "alice_nexus_budget.h"
 #include "alice_nexus_fusion.h"
 #include "alice_nexus_memory.h"
+#include "alice_nexus_power.h"
 #include "tune.h"
 
 /* Exynos8895 adapter. The fusion math is reusable with other capacity
@@ -52,6 +54,48 @@ static const struct nexus_fusion_profile nexus_exynos8895 = {
 };
 
 /* One atomic sample per policy leader. No GPU lock or polling in CPU path. */
+/* No new wake source, sensor read, polling loop or kernel filesystem I/O.
+ * The existing battery monitor provides cached mA/mV/SOC. Hot path only
+ * reads a single atomic monotonic timestamp; expiry is fail-neutral.
+ */
+static DEFINE_SPINLOCK(nexus_power_lock);
+static struct nexus_power_model nexus_power;
+static atomic64_t nexus_conserve_since = ATOMIC64_INIT(0);
+static bool eagov_battery_aware = true;
+module_param_named(battery_aware, eagov_battery_aware, bool, 0644);
+MODULE_PARM_DESC(battery_aware, "Bound automatic OC using validated battery observations");
+
+void alice_nexus_power_reset(void)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&nexus_power_lock, flags);
+	nexus_power_clear(&nexus_power);
+	atomic64_set(&nexus_conserve_since, 0);
+	spin_unlock_irqrestore(&nexus_power_lock, flags);
+}
+EXPORT_SYMBOL_GPL(alice_nexus_power_reset);
+
+void alice_nexus_power_note(bool unplugged, int soc, int mv, int ma)
+{
+	unsigned long flags;
+	u64 now_s = ktime_to_timespec(ktime_get_boottime()).tv_sec;
+	u64 mono = ktime_get_ns();
+
+	spin_lock_irqsave(&nexus_power_lock, flags);
+	nexus_power_note(&nexus_power, now_s, unplugged, soc, mv, ma);
+	atomic64_set(&nexus_conserve_since, nexus_power.valid &&
+		     nexus_power.conserve ? mono : 0);
+	spin_unlock_irqrestore(&nexus_power_lock, flags);
+}
+EXPORT_SYMBOL_GPL(alice_nexus_power_note);
+
+static bool eagov_power_conserve(u64 now)
+{
+	return READ_ONCE(eagov_battery_aware) &&
+		nexus_power_fresh(atomic64_read(&nexus_conserve_since), now);
+}
+
 static DEFINE_PER_CPU(atomic64_t, nexus_cpu_samples);
 static atomic64_t nexus_display_sample = ATOMIC64_INIT(0);
 
@@ -333,8 +377,8 @@ static void eagov_update_auto_oc(struct eagov_policy *ea, u64 time,
 	fresh = !ea->last_scan || ((s64)(time - ea->last_scan) >= 0 &&
 		time - ea->last_scan <= 30000000ULL);
 	eligible = READ_ONCE(eagov_auto_oc) && high > native->frequency;
-	if (nexus_budget_step(&ea->oc_budget, now, eligible, fresh, peak,
-			      native->capacity)) {
+	if (nexus_budget_step_policy(&ea->oc_budget, now, eligible, fresh, peak,
+			      native->capacity, eagov_power_conserve(now))) {
 		ea->oc_entries++;
 		hrtimer_start(&ea->oc_timer, ns_to_ktime(ea->oc_budget.deadline),
 			      HRTIMER_MODE_ABS);
@@ -1098,6 +1142,30 @@ static ssize_t oc_status_show(struct gov_attr_set *set, char *buf)
 		READ_ONCE(ea->max_applied_khz), READ_ONCE(ea->last_peak));
 }
 
+/* Shared pack-wide observation, not per-cluster energy attribution. */
+static ssize_t power_stats_show(struct gov_attr_set *set, char *buf)
+{
+	struct nexus_power_model p;
+	unsigned long flags;
+	u64 now = ktime_to_timespec(ktime_get_boottime()).tv_sec;
+	u64 age;
+
+	spin_lock_irqsave(&nexus_power_lock, flags);
+	p = nexus_power;
+	spin_unlock_irqrestore(&nexus_power_lock, flags);
+	age = p.valid && now >= p.last_s ? now - p.last_s : ~(u64)0;
+	return scnprintf(buf, PAGE_SIZE,
+		"enabled=%u valid=%u rate_valid=%u soc=%u sampled_mw=%u "
+		"drain_permille_h=%u remaining_min=%u samples=%llu windows=%llu "
+		"age_s=%llu conserve=%u refill_div=%u\n",
+		READ_ONCE(eagov_battery_aware), p.valid && age <= 600,
+		p.rate_valid && age <= 600, p.soc, p.mw, p.drain_permille_h,
+		p.remaining_min, (unsigned long long)p.samples,
+		(unsigned long long)p.windows, (unsigned long long)age,
+		eagov_power_conserve(ktime_get_ns()),
+		eagov_power_conserve(ktime_get_ns()) ? 16 : 8);
+}
+
 static ssize_t nexus_budget_show(struct gov_attr_set *set, char *buf)
 {
 	struct eagov_policy *ea = eagov_from_attrs(set);
@@ -1266,6 +1334,7 @@ static struct governor_attr org_freq = __ATTR_RO(org_freq);
 static struct governor_attr eng_freq = __ATTR_RO(eng_freq);
 static struct governor_attr oc_status = __ATTR_RO(oc_status);
 static struct governor_attr nexus_budget = __ATTR_RO(nexus_budget);
+static struct governor_attr power_stats = __ATTR_RO(power_stats);
 static struct governor_attr nexus_mode = __ATTR_RO(nexus_mode);
 static struct governor_attr fusion_stats = __ATTR_RO(fusion_stats);
 static struct governor_attr memory_stats = __ATTR_RO(memory_stats);
@@ -1281,6 +1350,7 @@ static struct attribute *eagov_attributes[] = {
 	&eng_freq.attr,
 	&oc_status.attr,
 	&nexus_budget.attr,
+	&power_stats.attr,
 	&nexus_mode.attr,
 	&fusion_stats.attr,
 	&memory_stats.attr,

@@ -114,6 +114,8 @@ static bool irq_pending, work_pending, fail_driver, clamp_driver, stop_in_driver
 static unsigned int irq_calls, driver_calls, last_applied, inject_count;
 static u64 now;
 static u64 ktime_get_ns(void) { return now; }
+static bool test_battery_conserve;
+static bool eagov_power_conserve(u64 now) { (void)now; return test_battery_conserve; }
 static void nexus_publish_cpu(unsigned int cpu, u64 now, unsigned int raw, unsigned int native)
 { (void)cpu; (void)now; (void)raw; (void)native; }
 static u64 sched_clock_cpu(unsigned int cpu) { return now; }
@@ -154,6 +156,7 @@ static void reset(void) {
     eagov_allow_oc = true;
     eagov_zram_aware = true;
     eagov_auto_oc = false;
+    test_battery_conserve = false;
     state.target_state = state.applied_state = EAGOV_NO_STATE;
     state.enabled = true;
     state.modes.mode = NEXUS_BALANCED;
@@ -602,6 +605,21 @@ int main(void) {
     now=14000000ULL; drain();
     assert(state.last_zram_peak==0 && last_applied==100 && !state.oc_active);
     puts("PASS: NX47 measured decode leases, cooldown, expiry, no stacked hints, QoS and no hint OC");
+
+    /* Actual governor bridge: with fresh conservative battery state, only
+     * auto-OC refill is halved; disabled observation restores NX51 refill. */
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    nexus_budget_reset(&state.oc_budget, 1);
+    now=80000001ULL;
+    eagov_update_auto_oc(&state, now, 100, 300);
+    assert(state.oc_budget.credit==10000000ULL && !state.oc_active);
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    test_battery_conserve=true;
+    nexus_budget_reset(&state.oc_budget, 1);
+    now=80000001ULL;
+    eagov_update_auto_oc(&state, now, 100, 300);
+    assert(state.oc_budget.credit==5000000ULL && !state.oc_active);
+    puts("PASS: NX52 adaptive battery input reaches actual governor OC accounting");
 
     puts("PASS: NX46 fused WALT demand, urgent event path, portable capacity, Eco coalescing and no prediction OC");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");

@@ -12,6 +12,7 @@
 #include "include/sec_battery.h"
 #include <linux/sec_ext.h>
 #include <linux/sec_debug.h>
+#include <linux/alice_nexus_power.h>
 
 #if defined(CONFIG_SEC_ABC)
 #include <linux/sti/abc_common.h>
@@ -3613,6 +3614,10 @@ static void sec_bat_monitor_work(
 	old_ts = c_ts;
 
 	sec_bat_get_battery_info(battery);
+	/* NX52 observes the existing full monitor sample; no extra I2C access. */
+	alice_nexus_power_note(battery->status == POWER_SUPPLY_STATUS_DISCHARGING &&
+		battery->cable_type == SEC_BATTERY_CABLE_NONE && !battery->ps_enable,
+		battery->capacity, battery->voltage_now, battery->current_avg);
 #if defined(CONFIG_BATTERY_CISD)
 	sec_bat_cisd_check(battery);
 #endif
@@ -3834,6 +3839,8 @@ static void sec_bat_cable_work(struct work_struct *work)
 	int current_cable_type = SEC_BATTERY_CABLE_NONE;
 	int wire_current = 0;
 
+	/* A cable event invalidates the discharge window, even between samples. */
+	alice_nexus_power_reset();
 	dev_info(battery->dev, "%s: Start\n", __func__);
 	sec_bat_set_current_event(battery, SEC_BAT_CURRENT_EVENT_SKIP_HEATING_CONTROL,
 				  SEC_BAT_CURRENT_EVENT_SKIP_HEATING_CONTROL);
