@@ -3,10 +3,12 @@
 
 Android init tokenizer decodes unquoted backslash escapes. ExpandProps
 then consumes paired dollars into literal dollars. We use one token, no
-external script file, no shell injection from properties or device state.
+mutable helper, no shell injection from properties or device state. The fixed
+launcher validates the read-only vendor payload by SHA-256.
 """
 import argparse
 import json
+import hashlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -46,7 +48,21 @@ def decode_token(text):
         decoded.append(c)
     return "".join(decoded)
 
+VENDOR_PATH = "/vendor/etc/alice_nexus_memory.sh"
+
+def launcher(shell):
+    digest = hashlib.sha256(shell.encode()).hexdigest()
+    # The only root payload is the exact vendor file pinned by the boot image.
+    return ('set -f\nPATH=/system/bin\nexport PATH\n'
+            f'payload={VENDOR_PATH}\n'
+            '[ -f "$payload" ] && [ ! -L "$payload" ] || exit 0\n'
+            '[ "$(stat -c %u:%a "$payload")" = 0:644 ] || exit 0\n'
+            'sum=$(sha256sum "$payload") || exit 0\n'
+            f'[ "$sum" = "{digest}  $payload" ] || exit 0\n'
+            'exec /system/bin/sh "$payload"\n')
+
 def render(shell):
+    shell = launcher(shell)
     encoded = encode_script(shell)
     assert encoded and encoded[0] != "#"
     assert decode_token(encoded) == shell
@@ -69,7 +85,7 @@ def main():
     generated = render(shell)
     if args.check:
         assert HEADER.read_text() == generated, "stale generated init service"
-        print("PASS: NX49 embedded init token round-trips exactly; no property substitution")
+        print("PASS: NX50 boot launcher token round-trips exactly; vendor payload digest pinned")
     else:
         HEADER.write_text(generated)
 

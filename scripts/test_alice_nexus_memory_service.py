@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as tmp:
     first, rest = rc.split("\n", 1)
     prefix = "service alice_nexus_memory /system/bin/sh -c "
     assert first.startswith(prefix)
-    assert generator.decode_token(first[len(prefix):]) == SCRIPT
+    assert generator.decode_token(first[len(prefix):]) == generator.launcher(SCRIPT)
     assert "    seclabel u:r:ksu:s0\n" in rest
     assert "    start alice_nexus_memory\n" in rest
     subprocess.run(["sh", "-n"], input=SCRIPT, text=True, check=True)
@@ -88,3 +88,35 @@ for kwargs, expected in [({"initial":"bad!\n"}, "bad!\n"),
     actual, events = run_case(sequence=(2,), **kwargs)
     assert actual == expected and not events, (kwargs, actual, events)
 print("PASS: NX49 embedded init service, restore, bounded writes, legacy/disabled/corrupt/symlink fail-closed")
+# Exercise the actual decoded launcher against a fake vendor file.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    file = root / "alice_nexus_memory.sh"
+    marker = root / "ran"
+    content = 'printf ok > "' + str(marker) + '"\n'
+    command = generator.launcher(content).replace(generator.VENDOR_PATH, str(file))
+    command = command.replace("PATH=/system/bin", "PATH=/usr/bin:/bin")
+    command = command.replace("0:644", str(os.getuid()) + ":644")
+    command = command.replace("exec /system/bin/sh", "exec /bin/sh")
+    def launch():
+        subprocess.run(["sh","-c",command], check=True, timeout=5)
+    launch()
+    assert not marker.exists()
+    file.write_text(content + "# tampered\n")
+    file.chmod(0o644)
+    launch()
+    assert not marker.exists()
+    file.write_text(content)
+    file.chmod(0o777)
+    launch()
+    assert not marker.exists()
+    file.chmod(0o644)
+    launch()
+    assert marker.read_text() == "ok"
+    marker.unlink()
+    target = root / "target"
+    file.rename(target)
+    file.symlink_to(target)
+    launch()
+    assert not marker.exists()
+print("PASS: NX50 pinned vendor launcher rejects missing, tampered, wrong-mode and symlink payloads")
