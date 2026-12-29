@@ -25,6 +25,8 @@
 #include <linux/hrtimer.h>
 #include <linux/timekeeping.h>
 #include <linux/alice_nexus_modes.h>
+#include <linux/alice_nexus_zram.h>
+#include <linux/export.h>
 
 #include "sched.h"
 #include "energy_aware_model.h"
@@ -33,6 +35,7 @@
 #include "energy_aware_iowait.h"
 #include "alice_nexus_budget.h"
 #include "alice_nexus_fusion.h"
+#include "alice_nexus_memory.h"
 #include "tune.h"
 
 /* Exynos8895 adapter. The fusion math is reusable with other capacity
@@ -45,6 +48,48 @@ static const struct nexus_fusion_profile nexus_exynos8895 = {
 	.prediction_ns = 8000000ULL,
 	.eco_scan_ns = 8000000ULL,
 };
+
+/* 8895 latency experiment: at most one 4 ms hint per CPU in 24 ms.
+ * Require >=4 actual pages and >=64 us cumulative measured decode time
+ * in a 4 ms batch. No periodic polling, direct DVFS or OC request.
+ */
+static const struct nexus_memory_profile nexus_8895_memory = {
+	.batch_ns = 4000000ULL,
+	.work_ns = 64000ULL,
+	.sample_cap_ns = 32000ULL,
+	.lease_ns = 4000000ULL,
+	.interval_ns = 24000000ULL,
+	.min_pages = 4,
+	.lead_div = 8,
+	.min_demand_div = 16,
+};
+static DEFINE_PER_CPU(struct nexus_memory_window, nexus_memory_windows);
+static bool eagov_zram_aware = true;
+module_param_named(zram_aware, eagov_zram_aware, bool, 0644);
+MODULE_PARM_DESC(zram_aware, "Use bounded LZOKD-RLE swap-in latency hints");
+
+bool alice_nexus_zram_enabled(void)
+{
+	return READ_ONCE(eagov_zram_aware);
+}
+EXPORT_SYMBOL_GPL(alice_nexus_zram_enabled);
+
+void alice_nexus_zram_note_decode(u64 start_ns, u64 end_ns)
+{
+	unsigned long flags;
+
+	if (!READ_ONCE(eagov_zram_aware))
+		return;
+	/* Producer is CPU-pinned by zcomp_stream_get(); local IRQ
+	 * exclusion also serializes a scheduler tick reading this state.
+	 * No rq/governor lock, timer, allocation or sleep under ZRAM locks.
+	 */
+	local_irq_save(flags);
+	nexus_memory_note(&nexus_8895_memory,
+			this_cpu_ptr(&nexus_memory_windows), start_ns, end_ns);
+	local_irq_restore(flags);
+}
+EXPORT_SYMBOL_GPL(alice_nexus_zram_note_decode);
 
 unsigned long boosted_cpu_util(int cpu);
 
@@ -85,7 +130,9 @@ struct eagov_policy {
 	u64 oc_entries;
 	bool oc_active;
 	unsigned int last_peak, last_low, last_high;
-	unsigned int last_demand, last_effective;
+	unsigned int last_demand, last_effective, last_fused_demand;
+	unsigned int last_zram_peak;
+	u64 zram_assists, zram_target_deadline;
 	u64 forecast_scans, eco_skips, urgent_rises;
 	unsigned int max_applied_khz;
 	/* Samsung ego_policy org_freq/eng_freq observability. */
@@ -100,7 +147,7 @@ struct eagov_policy {
 struct eagov_cpu {
 	struct update_util_data hook;
 	struct eagov_policy *policy;
-	u64 time;
+	u64 time, zram_deadline;
 	unsigned int util, demand;
 	bool valid;
 	struct eagov_iowait iowait;
@@ -601,14 +648,22 @@ static u64 eagov_busy_power(struct eagov_policy *ea, unsigned int index)
 }
 
 /* Called under ea->lock. The energy model is the only decision path. */
-static void eagov_request(struct eagov_policy *ea, u64 time)
+static void eagov_request(struct eagov_policy *ea, u64 time, bool recheck)
 {
 	struct eagov_energy_choice choice;
 	struct ego_cpu_work cpus[NR_CPUS];
 	struct ego_workload work = { .cpus = cpus };
 	unsigned int cpu, low, high, raw_peak = 0, native;
-	unsigned int demand_peak = 0, io_peak = 0;
+	unsigned int demand_peak = 0, io_peak = 0, fused_peak = 0, zram_peak = 0;
+	u64 now = ktime_get_ns();
+	bool zram_on = READ_ONCE(eagov_zram_aware);
+	bool expired = ea->zram_target_deadline &&
+		(!zram_on || !nexus_memory_live(&nexus_8895_memory,
+						now, ea->zram_target_deadline));
+	u64 zram_deadline = 0;
 	s64 window = eagov_sample_window();
+
+	native = ea->model.states[ea->nr_native_states - 1].capacity;
 
 	for_each_cpu(cpu, ea->policy->cpus) {
 		struct eagov_cpu *sample = &per_cpu(eagov_cpus, cpu);
@@ -630,6 +685,20 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 		if (fresh && nexus_prediction_fresh(&nexus_exynos8895, age))
 			demand = max(demand, sample->demand);
 		demand_peak = max(demand_peak, demand);
+		if (fresh && zram_on &&
+		    nexus_prediction_fresh(&nexus_exynos8895, age) &&
+		    nexus_memory_live(&nexus_8895_memory, now, sample->zram_deadline)) {
+			unsigned int hinted = nexus_memory_demand(&nexus_8895_memory,
+						input->util, demand, native);
+
+			if (hinted > demand) {
+				zram_peak = max(zram_peak, hinted);
+				if (!zram_deadline || sample->zram_deadline < zram_deadline)
+					zram_deadline = sample->zram_deadline;
+			}
+			demand = hinted;
+		}
+		fused_peak = max(fused_peak, demand);
 		if (!fresh) {
 			sample->valid = false;
 			sample->iowait.boost = 0;
@@ -658,11 +727,11 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	 */
 	eagov_qos_range(ea, &low, &high);
 	/* A storage wakeup alone must not arm an automatic OC burst. */
-	eagov_update_auto_oc(ea, time, raw_peak, high);
+	if (!recheck)
+		eagov_update_auto_oc(ea, time, raw_peak, high);
 	high = eagov_limit_oc(ea, high);
-	native = ea->model.states[ea->nr_native_states - 1].capacity;
 	/* A forecast is not an I/O boost, and cannot grant OC. */
-	nexus_mode_sample(&ea->modes, ktime_get_ns(), raw_peak, io_peak,
+	nexus_mode_sample(&ea->modes, now, raw_peak, io_peak,
 			  native, ea->oc_active);
 	work.org_freq = ego_map_util_freq_8895(
 		work.peak,
@@ -673,6 +742,11 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 	ea->last_scan = time;
 	ea->last_peak = raw_peak;
 	ea->last_demand = demand_peak;
+	ea->last_fused_demand = fused_peak;
+	ea->last_zram_peak = zram_peak;
+	ea->zram_target_deadline = zram_deadline;
+	if (zram_peak)
+		ea->zram_assists++;
 	ea->last_effective = work.peak;
 	if (demand_peak > raw_peak)
 		ea->forecast_scans++;
@@ -687,7 +761,7 @@ static void eagov_request(struct eagov_policy *ea, u64 time)
 		return;
 
 	/* Match ESG1's 8 ms down response; never defer a reduced QoS ceiling. */
-	if (ea->target_state != EAGOV_NO_STATE &&
+	if (!expired && !recheck && ea->target_state != EAGOV_NO_STATE &&
 	    choice.state < ea->target_state &&
 	    (s64)(time - ea->last_freq_update) >= 0 &&
 	    time - ea->last_freq_update < EAGOV_DOWN_NS &&
@@ -737,7 +811,7 @@ static bool eagov_should_scan(struct eagov_policy *ea, u64 time,
 	 * selector early; no extra timer, no second frequency controller.
 	 */
 	if (demand > util &&
-	    nexus_demand_rise(&nexus_exynos8895, ea->last_demand, demand,
+	    nexus_demand_rise(&nexus_exynos8895, ea->last_fused_demand, demand,
 			native, ea->model.states[ea->target_state].capacity)) {
 		ea->urgent_rises++;
 		return true;
@@ -780,6 +854,32 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 	struct eagov_policy *ea = sample->policy;
 	unsigned int util = eagov_read_util(ea, time, flags);
 	unsigned int demand = eagov_read_demand(ea, util, flags);
+	unsigned int fused = demand;
+	u64 deadline = 0;
+
+	/* The hint can only influence a subsequent ordinary scheduler
+	 * callback on the decoder CPU. Never independently drive a clock.
+	 */
+	if (READ_ONCE(eagov_zram_aware) && !(flags & SCHED_CPUFREQ_DL)) {
+		unsigned long irqflags;
+		struct nexus_memory_window *window;
+
+		local_irq_save(irqflags);
+		window = this_cpu_ptr(&nexus_memory_windows);
+		deadline = window->deadline;
+		if (deadline && !nexus_memory_live(&nexus_8895_memory,
+						     ktime_get_ns(), deadline))
+			deadline = window->deadline = 0;
+		local_irq_restore(irqflags);
+		if (deadline && current->mm && !(current->flags & PF_MEMALLOC) &&
+		    schedtune_cpu_boost(smp_processor_id()) >= 0 &&
+		    cpu_rq(smp_processor_id())->nr_running)
+			fused = nexus_memory_demand(&nexus_8895_memory,
+				util, demand,
+				ea->model.states[ea->nr_native_states - 1].capacity);
+		else
+			deadline = 0;
+	}
 
 	raw_spin_lock(&ea->lock);
 	eagov_iowait_update(&sample->iowait, time,
@@ -788,12 +888,28 @@ static void eagov_update(struct update_util_data *hook, u64 time,
 		TICK_NSEC);
 	sample->util = util;
 	sample->demand = demand;
+	sample->zram_deadline = deadline;
 	sample->time = time;
 	sample->valid = true;
-	if (ea->enabled && (eagov_should_scan(ea, time, util, demand, flags) ||
+	if (ea->enabled && (eagov_should_scan(ea, time, util, fused, flags) ||
 			    eagov_iowait_needs_scan(ea, &sample->iowait)))
-		eagov_request(ea, time);
+		eagov_request(ea, time, false);
 	raw_spin_unlock(&ea->lock);
+}
+
+/* A queued memory-assisted choice can outlive its signal while the
+ * driver worker sleeps. Re-evaluate from still-fresh samples before/after
+ * the transition, with no new OC grant and no stale down hold.
+ */
+static void eagov_worker_revalidate(struct eagov_policy *ea)
+{
+	u64 now = ktime_get_ns();
+
+	eagov_revalidate_target(ea, now);
+	if (ea->zram_target_deadline &&
+	    (!READ_ONCE(eagov_zram_aware) ||
+	     !nexus_memory_live(&nexus_8895_memory, now, ea->zram_target_deadline)))
+		eagov_request(ea, sched_clock_cpu(ea->policy->cpu), true);
 }
 
 /* The sleeping Exynos driver applies the OPP selected by EGO Energy Aware. */
@@ -808,7 +924,7 @@ static void eagov_work(struct kthread_work *work)
 	for (attempt = 0; attempt < 2; attempt++) {
 		raw_spin_lock_irqsave(&ea->lock, flags);
 		if (ea->enabled)
-			eagov_revalidate_target(ea, ktime_get_ns());
+			eagov_worker_revalidate(ea);
 		state = ea->target_state;
 		if (!ea->enabled || state == EAGOV_NO_STATE) {
 			ea->queued = false;
@@ -833,7 +949,7 @@ static void eagov_work(struct kthread_work *work)
 				(s64)eagov_busy_power(ea, state) -
 				(s64)eagov_busy_power(ea, previous);
 		if (ea->enabled)
-			eagov_revalidate_target(ea, ktime_get_ns());
+			eagov_worker_revalidate(ea);
 		if (ret || !ea->enabled || ea->target_state == state) {
 			ea->queued = false;
 			raw_spin_unlock_irqrestore(&ea->lock, flags);
@@ -977,6 +1093,35 @@ static ssize_t fusion_stats_show(struct gov_attr_set *set, char *buf)
 		(unsigned long long)skips, (unsigned long long)rises);
 }
 
+static ssize_t memory_stats_show(struct gov_attr_set *set, char *buf)
+{
+	struct eagov_policy *ea = eagov_from_attrs(set);
+	unsigned long flags;
+	unsigned int cpu, peak, fused;
+	u64 assists, samples = 0, grants = 0;
+
+	raw_spin_lock_irqsave(&ea->lock, flags);
+	peak = ea->last_zram_peak;
+	fused = ea->last_fused_demand;
+	assists = ea->zram_assists;
+	raw_spin_unlock_irqrestore(&ea->lock, flags);
+	/* Approximate cumulative per-CPU observations, not an atomic
+	 * cluster snapshot. Unsigned producer counters can wrap.
+	 */
+	for_each_cpu(cpu, ea->policy->related_cpus) {
+		struct nexus_memory_window *w = &per_cpu(nexus_memory_windows, cpu);
+
+		samples += READ_ONCE(w->samples);
+		grants += READ_ONCE(w->grants);
+	}
+	return scnprintf(buf, PAGE_SIZE,
+		"enabled=%u zram_demand_peak=%u fused_demand_peak=%u "
+		"zram_assist_scans=%llu decode_samples=%llu hint_grants=%llu\n",
+		READ_ONCE(eagov_zram_aware), peak, fused,
+		(unsigned long long)assists, (unsigned long long)samples,
+		(unsigned long long)grants);
+}
+
 static ssize_t energy_state_show(struct gov_attr_set *set, char *buf)
 {
 	struct eagov_policy *ea = eagov_from_attrs(set);
@@ -1053,6 +1198,7 @@ static struct governor_attr oc_status = __ATTR_RO(oc_status);
 static struct governor_attr nexus_budget = __ATTR_RO(nexus_budget);
 static struct governor_attr nexus_mode = __ATTR_RO(nexus_mode);
 static struct governor_attr fusion_stats = __ATTR_RO(fusion_stats);
+static struct governor_attr memory_stats = __ATTR_RO(memory_stats);
 static struct governor_attr energy_delta = __ATTR_RO(energy_delta);
 static struct governor_attr energy_steps = __ATTR_RO(energy_steps);
 static struct governor_attr predicted_energy = __ATTR_RO(predicted_energy);
@@ -1067,6 +1213,7 @@ static struct attribute *eagov_attributes[] = {
 	&nexus_budget.attr,
 	&nexus_mode.attr,
 	&fusion_stats.attr,
+	&memory_stats.attr,
 	&energy_delta.attr,
 	&energy_steps.attr,
 	&predicted_energy.attr,
@@ -1181,7 +1328,9 @@ static int eagov_start(struct cpufreq_policy *policy)
 
 	raw_spin_lock_irqsave(&ea->lock, flags);
 	nexus_mode_restart(&ea->modes);
-	ea->last_demand = ea->last_effective = 0;
+	ea->last_demand = ea->last_effective = ea->last_fused_demand = 0;
+	ea->last_zram_peak = 0;
+	ea->zram_assists = ea->zram_target_deadline = 0;
 	ea->forecast_scans = ea->eco_skips = ea->urgent_rises = 0;
 	raw_spin_unlock_irqrestore(&ea->lock, flags);
 
@@ -1243,7 +1392,7 @@ static int eagov_limits(struct cpufreq_policy *policy)
 	raw_spin_lock_irqsave(&ea->lock, flags);
 	ea->applied_state = EAGOV_NO_STATE;
 	if (ea->enabled)
-		eagov_request(ea, sched_clock_cpu(policy->cpu));
+		eagov_request(ea, sched_clock_cpu(policy->cpu), false);
 	raw_spin_unlock_irqrestore(&ea->lock, flags);
 	mutex_unlock(&ea->work_lock);
 	return 0;

@@ -32,6 +32,10 @@
 #include <linux/idr.h>
 #include <linux/sysfs.h>
 #include <linux/debugfs.h>
+#include <linux/sched.h>
+#include <linux/interrupt.h>
+#include <linux/timekeeping.h>
+#include <linux/alice_nexus_zram.h>
 
 #include "zram_drv.h"
 
@@ -1041,10 +1045,23 @@ static int __zram_bvec_read(struct zram *zram, struct page *page, u32 index,
 		ret = 0;
 	} else {
 		struct zcomp_strm *zstrm = zcomp_stream_get(zram->comp);
+		u64 start_ns = 0;
 
+		/* Actual compressed full-page swap-in, in user task context.
+		 * Includes read-ahead: not proof of a foreground page fault.
+		 * No hints for zero/same/raw pages, writes, failed decode,
+		 * kernel reclaim threads or any other compression algorithm.
+		 */
+		if (!partial_io && PageSwapCache(page) && !in_interrupt() &&
+		    current->mm && !(current->flags & PF_MEMALLOC) &&
+		    !strcmp(zram->compressor, "lzokd-rle") &&
+		    alice_nexus_zram_enabled())
+			start_ns = ktime_get_ns();
 		dst = kmap_atomic(page);
 		ret = zcomp_decompress(zstrm, src, size, dst);
 		kunmap_atomic(dst);
+		if (!ret && start_ns)
+			alice_nexus_zram_note_decode(start_ns, ktime_get_ns());
 		zcomp_stream_put(zram->comp);
 	}
 	zs_unmap_object(zram->mem_pool, handle);

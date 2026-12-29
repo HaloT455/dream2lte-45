@@ -30,6 +30,7 @@ typedef uint64_t u64;
 typedef int64_t s64;
 #include "alice_nexus_budget.h"
 #include "alice_nexus_fusion.h"
+#include "alice_nexus_memory.h"
 
 #include "linux/alice_nexus_modes.h"
 struct hrtimer { u64 deadline; };
@@ -62,7 +63,7 @@ static int smp_processor_id(void) { return 0; }
 static struct rq *cpu_rq(int cpu) { return &local_rq; }
 static int schedtune_cpu_boost(int cpu) { return test_boost; }
 static u64 div64_u64(u64 n, u64 d) { return n/d; }
-static bool eagov_allow_oc, eagov_auto_oc;
+static bool eagov_allow_oc, eagov_auto_oc, eagov_zram_aware = true;
 #define container_of(p, t, m) ((t *)((char *)(p) - offsetof(t, m)))
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define min(a, b) ((a) < (b) ? (a) : (b))
@@ -71,7 +72,7 @@ static bool eagov_allow_oc, eagov_auto_oc;
 #define per_cpu(name, cpu) (name[cpu])
 #define for_each_cpu(cpu, mask) for (cpu = 0; cpu < NR_CPUS; cpu++) if (*(mask) & (1U << cpu))
 static unsigned int cpumask_weight(const unsigned int *mask) { return __builtin_popcount(*mask); }
-struct cpufreq_policy { unsigned int min, max, cur; unsigned int *cpus; };
+struct cpufreq_policy { unsigned int min, max, cur; unsigned int *cpus; unsigned int cpu; };
 struct irq_work { int dummy; };
 struct kthread_work { int dummy; };
 struct kthread_worker { int dummy; };
@@ -85,7 +86,8 @@ struct eagov_policy {
     struct kthread_worker worker;
     unsigned int target_state, applied_state, org_freq, eng_freq;
     unsigned int nr_native_states, last_peak, last_low, last_high;
-    unsigned int last_demand, last_effective;
+    unsigned int last_demand, last_effective, last_fused_demand, last_zram_peak;
+    u64 zram_assists, zram_target_deadline;
     u64 forecast_scans, eco_skips, urgent_rises;
     u64 last_scan, last_freq_update;
     struct nexus_budget oc_budget;
@@ -98,7 +100,7 @@ struct eagov_policy {
     s64 power_delta;
     bool enabled, queued;
 };
-struct eagov_cpu { u64 time; unsigned int util, demand; bool valid; struct eagov_iowait iowait; };
+struct eagov_cpu { u64 time, zram_deadline; unsigned int util, demand; bool valid; struct eagov_iowait iowait; };
 static struct eagov_cpu eagov_cpus[NR_CPUS];
 static struct eagov_policy state;
 static struct cpufreq_policy policy;
@@ -112,6 +114,7 @@ static bool irq_pending, work_pending, fail_driver, clamp_driver, stop_in_driver
 static unsigned int irq_calls, driver_calls, last_applied, inject_count;
 static u64 now;
 static u64 ktime_get_ns(void) { return now; }
+static u64 sched_clock_cpu(unsigned int cpu) { return now; }
 static void request(unsigned int util);
 #define raw_spin_lock_irqsave(lock, flags) do { (flags) = 0; assert(!*(lock)); *(lock) = 1; } while (0)
 #define raw_spin_unlock_irqrestore(lock, flags) do { (void)(flags); assert(*(lock)); *(lock) = 0; } while (0)
@@ -140,13 +143,14 @@ static int __cpufreq_driver_target(struct cpufreq_policy *p, unsigned int freq, 
 TESTS = r'''
 static void reset(void) {
     memset(&state, 0, sizeof(state)); memset(eagov_cpus, 0, sizeof(eagov_cpus));
-    mask = 1; policy = (struct cpufreq_policy){100, 300, 100, &mask};
+    mask = 1; policy = (struct cpufreq_policy){100, 300, 100, &mask, 0};
     state.policy = &policy;
     state.qos_min_class = 1; state.qos_max_class = 2;
     qos_min = 0; qos_max = 300;
     state.model = (struct eagov_energy_model){states, 3, 0, 0, 0};
     state.nr_native_states = 2;
     eagov_allow_oc = true;
+    eagov_zram_aware = true;
     eagov_auto_oc = false;
     state.target_state = state.applied_state = EAGOV_NO_STATE;
     state.enabled = true;
@@ -165,7 +169,7 @@ static void request(unsigned int util) {
     eagov_cpus[0].time = now;
     eagov_cpus[0].util = util;
     eagov_cpus[0].valid = true;
-    eagov_request(&state, eagov_cpus[0].time);
+    eagov_request(&state, eagov_cpus[0].time, false);
     raw_spin_unlock_irqrestore(&state.lock, flags);
 }
 static void request_at(unsigned int util, u64 time) {
@@ -519,6 +523,81 @@ int main(void) {
     assert(state.last_peak==40 && state.last_demand==200);
     request_at(40,18000001ULL); drain();
     assert(state.last_peak==40 && state.last_demand==40 && eagov_cpus[1].valid);
+    /* Measured successful-read hints: minimum page count, accumulated
+     * latency, fixed batch, cooldown, expiry, no stacked WALT boost.
+     */
+    const struct nexus_memory_profile *mp=&nexus_8895_memory;
+    struct nexus_memory_window mw={0};
+    for (unsigned int i=0; i<3; i++)
+        nexus_memory_note(mp,&mw,100000+i*30000,120000+i*30000);
+    assert(!mw.grants);
+    nexus_memory_note(mp,&mw,190000,210000);
+    assert(mw.grants==1 && mw.samples==4 && mw.deadline==4210000);
+    assert(nexus_memory_live(mp,210000,mw.deadline));
+    assert(!nexus_memory_live(mp,mw.deadline,mw.deadline));
+    assert(!nexus_memory_live(mp,209999,mw.deadline));
+    for (unsigned int i=0; i<100; i++)
+        nexus_memory_note(mp,&mw,250000+i*100000,270000+i*100000);
+    assert(mw.grants==1 && mw.samples==104);
+    for (unsigned int i=0; i<4; i++)
+        nexus_memory_note(mp,&mw,24210000+i*30000,24230000+i*30000);
+    assert(mw.grants==2);
+    mw=(struct nexus_memory_window){0};
+    for (unsigned int i=0; i<12; i++)
+        nexus_memory_note(mp,&mw,10000000+i*5000000ULL,10020000+i*5000000ULL);
+    assert(!mw.grants); /* isolated reads do not qualify */
+    mw=(struct nexus_memory_window){0};
+    nexus_memory_note(mp,&mw,1000000,5000001);
+    assert(!mw.samples); /* outlier, not measured decoder CPU time */
+    for (unsigned int i=0; i<4; i++)
+        nexus_memory_note(mp,&mw,6000000+i*1000,6000500+i*1000);
+    assert(!mw.grants); /* even enough pages need actual duration */
+    assert(nexus_memory_demand(mp,40,40,200)==65);
+    assert(nexus_memory_demand(mp,40,80,200)==80);
+    assert(nexus_memory_demand(mp,0,0,200)==0);
+    assert(nexus_memory_demand(mp,149,149,200)==150);
+    assert(nexus_memory_demand(mp,180,180,200)==180);
+    for (unsigned int cap=1;cap<=1024;cap*=2)
+        for (unsigned int raw=0;raw<=cap;raw++) {
+            unsigned int u=nexus_memory_demand(mp,raw,raw,cap);
+            assert(u>=raw && u<=cap && u-raw<=cap/8);
+        }
+
+    /* Actual EGO request: codec headroom never modifies raw/WALT or OC,
+     * expired/disabled leases and already larger WALT demand do nothing.
+     */
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    eagov_cpus[0].zram_deadline=14000000ULL;
+    request_at(80,11000000ULL); drain();
+    assert(state.last_peak==80 && state.last_demand==80 &&
+           state.last_fused_demand==105 && state.last_zram_peak==105);
+    assert(state.zram_assists==1 && !state.oc_active);
+    assert(!eagov_should_scan(&state,now,80,105,0)); /* no repeated urgent scan */
+    request_at(80,14000000ULL); drain();
+    assert(state.last_zram_peak==0 && state.last_fused_demand==80);
+    eagov_cpus[0].zram_deadline=23000000ULL;
+    eagov_zram_aware=false;
+    request_at(80,20000000ULL); drain();
+    assert(state.last_zram_peak==0);
+    eagov_zram_aware=true; eagov_cpus[0].demand=130;
+    request_at(80,21000000ULL); drain();
+    assert(state.last_zram_peak==0 && state.last_fused_demand==130);
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    qos_max=100;
+    eagov_cpus[0].zram_deadline=14000000ULL;
+    request_at(90,11000000ULL); drain();
+    assert(state.last_zram_peak==115 && last_applied==100 && !state.oc_active);
+    /* A delayed worker never applies a target raised only by an
+     * expired memory hint. The existing QoS and native OC checks remain.
+     */
+    reset(); eagov_allow_oc=false; eagov_auto_oc=true;
+    eagov_cpus[0].zram_deadline=14000000ULL;
+    request_at(75,11000000ULL);
+    assert(state.last_zram_peak==100 && state.target_state==1 && irq_pending);
+    now=14000000ULL; drain();
+    assert(state.last_zram_peak==0 && last_applied==100 && !state.oc_active);
+    puts("PASS: NX47 measured decode leases, cooldown, expiry, no stacked hints, QoS and no hint OC");
+
     puts("PASS: NX46 fused WALT demand, urgent event path, portable capacity, Eco coalescing and no prediction OC");
     puts("PASS: NX04 mode engine, NEXUS worker, deadline, queued QoS, I/O wakeups, down pacing and QoS cuts");
     return 0;
@@ -526,10 +605,21 @@ int main(void) {
 '''
 
 source = (ROOT / "kernel/sched/cpufreq_energy_aware.c").read_text()
-names = ("eagov_read_demand", "eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_work", "eagov_irq_work")
+zram = (ROOT / "drivers/block/zram/zram_drv.c").read_text()
+read = function(zram, "__zram_bvec_read")
+for needle in ("PageSwapCache(page)", "!partial_io", "current->mm",
+               "!strcmp(zram->compressor, \"lzokd-rle\")",
+               "if (!ret && start_ns)", "alice_nexus_zram_note_decode"):
+    assert needle in read, needle
+assert read.index("ret = zcomp_decompress") < read.index("alice_nexus_zram_note_decode") < read.index("zcomp_stream_put")
+assert "alice_nexus_zram_note_decode" not in function(zram, "__zram_bvec_write")
+assert zram.count("alice_nexus_zram_note_decode(") == 1
+assert "eagov_update_auto_oc(ea, time, raw_peak, high)" in source
+names = ("eagov_read_demand", "eagov_qos_range", "eagov_limit_oc", "eagov_update_auto_oc", "eagov_revalidate_target", "eagov_oc_timer", "eagov_busy_power", "eagov_request", "eagov_should_scan", "eagov_iowait_needs_scan", "eagov_worker_revalidate", "eagov_work", "eagov_irq_work")
 defines = "\n".join(re.findall(r"^#define EAGOV_[^\n]+", source, re.M))
 profile = re.search(r"static const struct nexus_fusion_profile nexus_exynos8895 = \{.*?\n\};", source, re.S).group()
-code = PREAMBLE + defines + "\n" + profile + "\n" + "\n".join(function(source, name) for name in names) + TESTS
+memory_profile = re.search(r"static const struct nexus_memory_profile nexus_8895_memory = \{.*?\n\};", source, re.S).group()
+code = PREAMBLE + defines + "\n" + profile + "\n" + memory_profile + "\n" + "\n".join(function(source, name) for name in names) + TESTS
 with tempfile.TemporaryDirectory(prefix="ego-port-test-") as tmp:
     test = Path(tmp) / "test.c"
     binary = Path(tmp) / "test"
